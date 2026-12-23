@@ -15,7 +15,7 @@ export default defineConfig({
     open: false,
     proxy: {
       '/api': {
-        target: 'https://immigration-case-mangemnt-production.up.railway.app',
+        target: process.env.VITE_PROXY_TARGET || 'http://localhost:5005',
         changeOrigin: true,
         secure: false,
       }

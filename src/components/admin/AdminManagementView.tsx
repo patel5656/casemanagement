@@ -219,12 +219,15 @@ export const AdminManagementView: React.FC<AdminManagementViewProps> = ({
 
     setIsSubmitting(true);
     try {
+      const isEditingSelf = Boolean(currentUser?.id && selectedAdmin.id === currentUser.id);
       const payload: any = {
         name: formData.name.trim(),
-        email: formData.email.trim(),
-        role: formData.role,
-        status: formData.status
+        email: formData.email.trim()
       };
+      if (!isEditingSelf) {
+        payload.role = formData.role;
+        payload.status = formData.status;
+      }
       if (formData.password.trim()) {
         payload.password = formData.password.trim();
       }
@@ -681,38 +684,42 @@ export const AdminManagementView: React.FC<AdminManagementViewProps> = ({
                 </div>
               )}
 
-              {/* Quick Assign Case Dropdown */}
-              <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
-                <span className="text-xs font-bold text-slate-700 block">➕ Assign a Case to this {profileUser.role === 'writer' ? 'Writer' : 'Team Member'}</span>
-                {assignSuccessMsg && (
-                  <div className="p-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold flex items-center gap-1.5">
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>{assignSuccessMsg}</span>
+              {/* Quick Assign Case Dropdown (Writers & Reviewers only) */}
+              {(profileUser.role === 'writer' || profileUser.role === 'reviewer') && (
+                <div className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2">
+                  <span className="text-xs font-bold text-slate-700 block">
+                    ➕ Assign a Case to this {profileUser.role === 'reviewer' ? 'Reviewer' : 'Writer'}
+                  </span>
+                  {assignSuccessMsg && (
+                    <div className="p-2 bg-emerald-50 text-emerald-800 border border-emerald-200 rounded-lg text-xs font-semibold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+                      <span>{assignSuccessMsg}</span>
+                    </div>
+                  )}
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                    <select
+                      value={selectedCaseToAssign}
+                      onChange={(e) => setSelectedCaseToAssign(e.target.value)}
+                      className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
+                    >
+                      <option value="">Select a case to assign...</option>
+                      {allCases.map(c => (
+                        <option key={c.id} value={c.id}>
+                          {c.caseNumber} — {c.clientName} ({c.petitionCategory}) [Currently {profileUser.role === 'reviewer' ? 'Reviewer' : 'Writer'}: {(profileUser.role === 'reviewer' ? c.assignedReviewer : c.assignedWriter) || 'Unassigned'}]
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      disabled={!selectedCaseToAssign}
+                      onClick={handleAssignCaseToWriter}
+                      className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-lg cursor-pointer disabled:opacity-40 shrink-0 transition-colors"
+                    >
+                      Assign Case
+                    </button>
                   </div>
-                )}
-                <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
-                  <select
-                    value={selectedCaseToAssign}
-                    onChange={(e) => setSelectedCaseToAssign(e.target.value)}
-                    className="w-full bg-white border border-slate-200 rounded-lg p-2 text-xs text-slate-800 focus:ring-2 focus:ring-blue-500 font-medium"
-                  >
-                    <option value="">Select a case to assign...</option>
-                    {allCases.map(c => (
-                      <option key={c.id} value={c.id}>
-                        {c.caseNumber} — {c.clientName} ({c.petitionCategory}) [Currently: {c.assignedWriter || 'Unassigned'}]
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    type="button"
-                    disabled={!selectedCaseToAssign}
-                    onClick={handleAssignCaseToWriter}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white font-bold text-xs rounded-lg cursor-pointer disabled:opacity-40 shrink-0 transition-colors"
-                  >
-                    Assign Case
-                  </button>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Assigned Workflow Tasks Section */}
@@ -965,14 +972,18 @@ export const AdminManagementView: React.FC<AdminManagementViewProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Account Role</label>
                 <select
                   value={formData.role}
+                  disabled={Boolean(currentUser?.id && selectedAdmin.id === currentUser.id)}
                   onChange={e => setFormData({ ...formData, role: e.target.value })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="admin">Administrator / Case Manager (admin)</option>
                   <option value="writer">Petition Drafter / Writer (writer)</option>
                   <option value="reviewer">Senior Legal Reviewer (reviewer)</option>
                   {isSuperAdmin && <option value="superadmin">Super Administrator (superadmin)</option>}
                 </select>
+                {currentUser?.id && selectedAdmin.id === currentUser.id && (
+                  <p className="text-[11px] text-slate-500 mt-1">You cannot change your own role.</p>
+                )}
               </div>
 
               <div>
@@ -990,12 +1001,16 @@ export const AdminManagementView: React.FC<AdminManagementViewProps> = ({
                 <label className="block font-semibold text-slate-700 mb-1">Account Status</label>
                 <select
                   value={formData.status}
+                  disabled={Boolean(currentUser?.id && selectedAdmin.id === currentUser.id)}
                   onChange={e => setFormData({ ...formData, status: e.target.value as 'Active' | 'Inactive' })}
-                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="w-full bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-60 disabled:cursor-not-allowed"
                 >
                   <option value="Active">Active</option>
                   <option value="Inactive">Inactive (Deactivated)</option>
                 </select>
+                {currentUser?.id && selectedAdmin.id === currentUser.id && (
+                  <p className="text-[11px] text-slate-500 mt-1">You cannot deactivate your own active account.</p>
+                )}
               </div>
 
               <div className="pt-3 flex items-center justify-end gap-2 border-t border-slate-100">

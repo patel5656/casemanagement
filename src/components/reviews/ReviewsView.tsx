@@ -135,14 +135,12 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
     );
   }, [cases]);
 
-  const queueCases = stage4Cases.length > 0
-    ? stage4Cases
-    : cases.filter(c => (c.status || '').toLowerCase() !== 'archived');
+  const queueCases = stage4Cases;
 
-  const [selectedCaseId, setSelectedCaseId] = useState<string>(queueCases[0]?.id || '');
+  const [selectedCaseId, setSelectedCaseId] = useState<string>(stage4Cases[0]?.id || '');
   const selectedCase = useMemo(
-    () => cases.find(c => c.id === selectedCaseId) || queueCases[0] || null,
-    [cases, queueCases, selectedCaseId]
+    () => stage4Cases.find(c => c.id === selectedCaseId) || stage4Cases[0] || null,
+    [stage4Cases, selectedCaseId]
   );
 
   const [backendReviews, setBackendReviews] = useState<BackendReviewItem[]>([]);
@@ -353,12 +351,27 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
       }
 
       if (decision === 'approve' && Number(selectedCase.currentStage) === 4 && onUpdateStage) {
-        await onUpdateStage(selectedCase.id, 5);
-        if (onUpdateCase) onUpdateCase(selectedCase.id, { currentStage: 5 });
-        setStatusMessage({
-          type: 'success',
-          text: 'Draft approved and case advanced from Stage 4 (Petition Drafting & Review) to Stage 5 (Final Package Preparation).'
-        });
+        try {
+          await onUpdateStage(selectedCase.id, 5);
+          if (onUpdateCase) onUpdateCase(selectedCase.id, { currentStage: 5 });
+          const nextStage4 = stage4Cases.find(c => c.id !== selectedCase.id);
+          setSelectedCaseId(nextStage4?.id || '');
+          setStatusMessage({
+            type: 'success',
+            text: 'Draft approved and case advanced from Stage 4 (Petition Drafting & Review) to Stage 5 (Final Package Preparation).'
+          });
+          if (nextStage4) {
+            await loadCaseReviews(nextStage4);
+          }
+          return;
+        } catch (stageErr: any) {
+          setStatusMessage({
+            type: 'error',
+            text: `Review decision saved as Approved, but advancing to Stage 5 failed: ${stageErr?.message || 'Server error'}`
+          });
+          await loadCaseReviews(selectedCase);
+          return;
+        }
       } else {
         setStatusMessage({
           type: 'success',
@@ -401,7 +414,7 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
         {/* Left: Stage 4 Review Queue */}
         <div className="bg-white rounded-xl border border-slate-200 shadow-xs flex flex-col">
           <div className="p-4 border-b border-slate-200 font-bold text-slate-800 text-sm flex items-center justify-between">
-            <span>{stage4Cases.length > 0 ? 'Stage 4 Review Queue' : 'Active Cases'}</span>
+            <span>Stage 4 Review Queue</span>
             <span className="bg-purple-100 text-purple-700 text-xs px-2 py-0.5 rounded-full font-bold">
               {stage4Cases.length} Stage 4
             </span>
@@ -744,8 +757,11 @@ export const ReviewsView: React.FC<ReviewsViewProps> = ({
             </div>
           </div>
         ) : (
-          <div className="lg:col-span-2 bg-white rounded-xl p-8 border border-slate-200 text-center text-slate-500 text-xs flex items-center justify-center">
-            No case selected for review.
+          <div className="lg:col-span-2 bg-white rounded-xl p-10 border border-slate-200 text-center space-y-2 flex flex-col items-center justify-center">
+            <p className="text-slate-700 font-semibold text-sm">No Stage 4 Cases Awaiting Review</p>
+            <p className="text-slate-500 text-xs max-w-md">
+              Only cases in Stage 4 (Petition Drafting &amp; Review) enter the legal review queue. Once a case reaches Stage 4, it will appear here for draft submission, redline comparison, and approval.
+            </p>
           </div>
         )}
       </div>

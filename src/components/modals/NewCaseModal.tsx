@@ -144,6 +144,15 @@ export const NewCaseModal: React.FC<NewCaseModalProps> = ({
       }
     }
 
+    if (caseTitle.trim() && caseTitle.trim().length < 2) {
+      setFormError('Case Title must be at least 2 characters long (or leave blank to auto-generate).');
+      return;
+    }
+    if (fieldCategory.trim() && fieldCategory.trim().length < 2) {
+      setFormError('Field / Area of Expertise must be at least 2 characters long (or leave blank).');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       // 1. Create client profile if in 'new' mode

@@ -785,30 +785,28 @@ export default function App() {
 
   const handleUpdateStage = async (caseId: string, newStage: StageId) => {
     const caseToUpdate = cases.find(c => c.id === caseId || c.caseNumber === caseId);
-    if (!caseToUpdate) return;
-
-    try {
-      const stageNum = Number(newStage) as StageId;
-      const autoStatus = stageNum === 6 ? 'Completed' : stageNum === 7 ? 'Delivered' : 'In Progress';
-      const data = await api.patch(`/cases/${caseToUpdate.caseNumber}/stage`, { stageId: stageNum });
-      if (data.success) {
-        setCases(prev => prev.map(c => {
-          if (c.id === caseId || c.caseNumber === caseId) {
-            return {
-              ...c,
-              currentStage: stageNum,
-              status: autoStatus,
-              lastUpdated: new Date().toISOString().replace('T', ' ').substring(0, 16)
-            };
-          }
-          return c;
-        }));
-      } else {
-        alert('Failed to update stage');
-      }
-    } catch (error) {
-      console.error('Error updating stage:', error);
+    if (!caseToUpdate) {
+      throw new Error('Case not found in current workspace.');
     }
+
+    const stageNum = Number(newStage) as StageId;
+    const autoStatus = stageNum === 6 ? 'Completed' : stageNum === 7 ? 'Delivered' : 'In Progress';
+    const data = await api.patch(`/cases/${caseToUpdate.caseNumber}/stage`, { stageId: stageNum });
+    if (!data || !data.success) {
+      throw new Error(data?.error || 'Failed to update case stage.');
+    }
+
+    setCases(prev => prev.map(c => {
+      if (c.id === caseId || c.caseNumber === caseId) {
+        return {
+          ...c,
+          currentStage: stageNum,
+          status: data.data?.status || autoStatus,
+          lastUpdated: new Date().toISOString().replace('T', ' ').substring(0, 16)
+        };
+      }
+      return c;
+    }));
   };
 
   const handleUpdateCase = (caseId: string, updates: Partial<CaseItem>) => {
@@ -1201,6 +1199,8 @@ export default function App() {
                   openNewRecommenderModal={() => setIsNewRecModalOpen(true)}
                   openResumeBuildingModal={handleOpenResumeBuilding}
                   userRole={userRole}
+                  currentUser={currentUser}
+                  onOpenReviews={() => navigateToTab('reviews')}
                   onUpdateDocStatus={handleUpdateDocStatus}
                   onUpdateCase={handleUpdateCase}
                 />
@@ -1247,6 +1247,8 @@ export default function App() {
                   openNewRecommenderModal={() => setIsNewRecModalOpen(true)}
                   openResumeBuildingModal={handleOpenResumeBuilding}
                   userRole={userRole}
+                  currentUser={currentUser}
+                  onOpenReviews={() => navigateToTab('reviews')}
                   onUpdateDocStatus={handleUpdateDocStatus}
                   onUpdateCase={handleUpdateCase}
                 />
@@ -1277,7 +1279,8 @@ export default function App() {
               userRole={userRole}
               currentUser={currentUser}
               cases={roleFilteredCases}
-              onAddTask={(newTask) => setTasks([newTask, ...tasks])}
+              onAddTask={(newTask) => setTasks(prev => [newTask, ...prev])}
+              onTasksChange={setTasks}
             />
           ) : activeTab === 'documents' ? (
             <DocumentsView

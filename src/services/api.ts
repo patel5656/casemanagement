@@ -1,15 +1,18 @@
-const PRIMARY_API_URL = 'https://immigration-case-mangemnt-production.up.railway.app/api';
+// Safe local development default; production/staging must provide VITE_API_URL explicitly
+const LOCAL_DEV_API_URL = 'http://localhost:5005/api';
 
 const getBaseUrl = (): string => {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/$/, '');
-  
-  // Guard against broken typo URL that returns 404
-  if (envUrl && !envUrl.includes('immigrtion-case-management-production')) {
+
+  if (envUrl) {
     return envUrl;
   }
 
-  // Active production Railway API with all migrated cases, clients, documents, milestones
-  return PRIMARY_API_URL;
+  if (import.meta.env.DEV) {
+    return LOCAL_DEV_API_URL;
+  }
+
+  throw new Error('VITE_API_URL is not configured. Set VITE_API_URL before running in non-development environments.');
 };
 
 interface RequestOptions {
