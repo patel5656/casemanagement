@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Eye, EyeOff, Globe, ArrowLeft, Users, UserCheck, Shield, Briefcase, UserCog } from 'lucide-react';
+import { Eye, EyeOff, Globe, ArrowLeft, Users, UserCheck, Shield, Briefcase, UserCog, CheckCircle2, FileCheck2 } from 'lucide-react';
 import { UserRole } from '../../types';
 import loginBg from '../../assets/login-bg.png';
 import { api } from '../../services/api';
@@ -55,6 +55,18 @@ const TEAM_SUB_ROLES: {
       hoverText: '#7c3aed',
     },
     {
+      label: 'Reviewer / Legal Auditor',
+      description: 'Audit petition drafts, manage redlines & approve filings',
+      email: 'reviewer@babelglobal.com',
+      role: 'reviewer',
+      icon: FileCheck2,
+      color: '#059669',
+      border: 'rgba(5,150,105,0.25)',
+      hoverBg: 'rgba(5,150,105,0.1)',
+      hoverBorder: 'rgba(5,150,105,0.55)',
+      hoverText: '#059669',
+    },
+    {
       label: 'Super Administrator',
       description: 'Full system control, staff permissions & workflow management',
       email: 'superadmin@babelglobal.com',
@@ -68,8 +80,8 @@ const TEAM_SUB_ROLES: {
     },
   ];
 
-// Step type: 'accountType' | 'teamSubRole' | 'loginForm'
-type Step = 'accountType' | 'teamSubRole' | 'loginForm';
+// Step type: 'accountType' | 'teamSubRole' | 'loginForm' | 'forgotPassword' | 'resetPassword'
+type Step = 'accountType' | 'teamSubRole' | 'loginForm' | 'forgotPassword' | 'resetPassword';
 
 export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const [step, setStep] = useState<Step>('accountType');
@@ -79,7 +91,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   const [showPassword, setShowPassword] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
   const [selectedSubRole, setSelectedSubRole] = useState<typeof TEAM_SUB_ROLES[0] | null>(null);
+
+  // Forgot / Reset Password state
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetOtp, setResetOtp] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+  const [confirmNewPassword, setConfirmNewPassword] = useState('');
 
   // ── Handlers ──────────────────────────────────────────────────────────────
 
@@ -157,6 +176,15 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
   // Back button
   const handleBack = () => {
     setError('');
+    setSuccessMsg('');
+    if (step === 'resetPassword') {
+      setStep('forgotPassword');
+      return;
+    }
+    if (step === 'forgotPassword') {
+      setStep('loginForm');
+      return;
+    }
     if (step === 'loginForm' && accountType === 'team') {
       setStep('teamSubRole');
       setSelectedSubRole(null);
@@ -171,9 +199,80 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     }
   };
 
+  // Forgot Password -> Request OTP from backend
+  const handleRequestOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    const targetEmail = resetEmail.trim();
+    if (!targetEmail) {
+      setError('Please enter your account email address.');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const endpoint = accountType === 'team' ? '/auth/admin/forgot-password' : '/auth/forgot-password';
+      const data = await api.post(endpoint, { email: targetEmail });
+      if (data.success) {
+        setSuccessMsg(data.message || 'Verification OTP sent to your email. Enter the code below to reset your password.');
+        setStep('resetPassword');
+      } else {
+        throw new Error(data.error || 'Unable to send password reset OTP.');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Failed to request password reset. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Reset Password -> Submit OTP + New Password to backend
+  const handleResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError('');
+    setSuccessMsg('');
+    if (!/^\d{6}$/.test(resetOtp.trim())) {
+      setError('Please enter a valid 6-digit numeric verification code (OTP).');
+      return;
+    }
+    if (newPassword.length < 8) {
+      setError('New password must be at least 8 characters long.');
+      return;
+    }
+    if (newPassword !== confirmNewPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+    setIsLoading(true);
+    try {
+      const endpoint = accountType === 'team' ? '/auth/admin/reset-password' : '/auth/reset-password';
+      const data = await api.post(endpoint, {
+        email: resetEmail.trim(),
+        otp: resetOtp.trim(),
+        password: newPassword
+      });
+      if (data.success) {
+        setEmail(resetEmail.trim());
+        setPassword('');
+        setResetOtp('');
+        setNewPassword('');
+        setConfirmNewPassword('');
+        setSuccessMsg('Password reset successfully. Please sign in with your new password.');
+        setStep('loginForm');
+      } else {
+        throw new Error(data.error || 'Failed to reset password.');
+      }
+    } catch (err: any) {
+      setError(err.message || 'Invalid OTP or reset failed. Please try again.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
   // Submit
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    setSuccessMsg('');
     if (!email || !password) { setError('Please enter email and password.'); return; }
     performLogin(email, password);
   };
@@ -183,29 +282,41 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
     ? 'Welcome Back!'
     : step === 'teamSubRole'
       ? 'Select Your Role'
-      : accountType === 'client'
-        ? 'Client Sign In'
-        : selectedSubRole?.role === 'superadmin'
-          ? 'Super Admin Sign In'
-          : selectedSubRole?.role === 'writer'
-            ? 'Drafter Sign In'
-            : selectedSubRole?.role === 'admin'
-              ? 'Administrator Sign In'
-              : `Sign In — ${selectedSubRole?.label ?? 'Babel Global Team'}`;
+      : step === 'forgotPassword'
+        ? 'Reset Password'
+        : step === 'resetPassword'
+          ? 'Verify Code & Set Password'
+          : accountType === 'client'
+            ? 'Client Sign In'
+            : selectedSubRole?.role === 'superadmin'
+              ? 'Super Admin Sign In'
+              : selectedSubRole?.role === 'writer'
+                ? 'Drafter Sign In'
+                : selectedSubRole?.role === 'reviewer'
+                  ? 'Reviewer Sign In'
+                  : selectedSubRole?.role === 'admin'
+                    ? 'Administrator Sign In'
+                    : `Sign In — ${selectedSubRole?.label ?? 'Babel Global Team'}`;
 
   const subtitle = step === 'accountType'
     ? 'Please select your account type to continue.'
     : step === 'teamSubRole'
       ? 'Choose your team role to access the correct workspace.'
-      : accountType === 'client'
-        ? 'Enter your credentials to access your client portal.'
-        : selectedSubRole?.role === 'superadmin'
-          ? 'Enter your super administrator credentials to access full system control.'
-          : selectedSubRole?.role === 'writer'
-            ? 'Enter your drafter credentials to access drafting & petition workspaces.'
-            : selectedSubRole?.role === 'admin'
-              ? 'Enter your administrator credentials to access your workspace.'
-              : 'Enter your credentials to access your workspace.';
+      : step === 'forgotPassword'
+        ? 'Enter your registered email to receive a password reset OTP.'
+        : step === 'resetPassword'
+          ? `Enter the verification code sent to ${resetEmail} and choose a new password.`
+          : accountType === 'client'
+            ? 'Enter your credentials to access your client portal.'
+            : selectedSubRole?.role === 'superadmin'
+              ? 'Enter your super administrator credentials to access full system control.'
+              : selectedSubRole?.role === 'writer'
+                ? 'Enter your drafter credentials to access drafting & petition workspaces.'
+                : selectedSubRole?.role === 'reviewer'
+                  ? 'Enter your reviewer credentials to audit drafts and approvals.'
+                  : selectedSubRole?.role === 'admin'
+                    ? 'Enter your administrator credentials to access your workspace.'
+                    : 'Enter your credentials to access your workspace.';
 
   // ── Render ────────────────────────────────────────────────────────────────
   return (
@@ -291,6 +402,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
               </div>
             )}
 
+            {/* Success */}
+            {successMsg && (
+              <div className="mb-4 px-3.5 py-2.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 text-xs font-medium flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+                <span>{successMsg}</span>
+              </div>
+            )}
+
             {/* ══════════════════════════════════════════
               STEP 1 — Account Type
           ══════════════════════════════════════════ */}
@@ -322,7 +441,7 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                   </div>
                   <div className="flex-1 min-w-0">
                     <p className="font-bold text-slate-800 text-sm">Babel Global Team</p>
-                    <p className="text-xs text-slate-500 mt-0.5">Super Admin · Administrator · Drafter / Researcher</p>
+                    <p className="text-xs text-slate-500 mt-0.5">Super Admin · Administrator · Drafter · Reviewer</p>
                   </div>
                   <ArrowLeft className="w-4 h-4 text-slate-400 rotate-180 group-hover:text-blue-600 transition-colors flex-shrink-0" />
                 </button>
@@ -455,8 +574,14 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
                     <label className="text-sm font-semibold text-slate-700">Password</label>
                     <button
                       type="button"
-                      onClick={(e) => { e.preventDefault(); alert('Password reset link sent to your email.'); }}
-                      className="text-xs font-semibold cursor-pointer"
+                      onClick={(e) => {
+                        e.preventDefault();
+                        setError('');
+                        setSuccessMsg('');
+                        setResetEmail(email || '');
+                        setStep('forgotPassword');
+                      }}
+                      className="text-xs font-semibold cursor-pointer hover:underline"
                       style={{ color: '#2563eb' }}
                     >
                       Forgot Password?
@@ -583,6 +708,82 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onLogin }) => {
             )}
 
 
+
+            {/* ══════════════════════════════════════════
+              STEP 3a — Forgot Password (Request OTP)
+          ══════════════════════════════════════════ */}
+            {step === 'forgotPassword' && (
+              <form onSubmit={handleRequestOtp} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">Registered Email Address</label>
+                  <input
+                    type="email"
+                    required
+                    value={resetEmail}
+                    onChange={(e) => setResetEmail(e.target.value)}
+                    placeholder="Enter your account email"
+                    className="w-full rounded-xl px-4 py-3 text-sm text-slate-800 placeholder-slate-400 outline-none border border-slate-200 bg-slate-50 focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full py-3 rounded-xl text-white font-bold text-sm bg-blue-600 hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {isLoading ? 'Sending Verification Code...' : 'Send Reset OTP'}
+                </button>
+              </form>
+            )}
+
+            {/* ══════════════════════════════════════════
+              STEP 3b — Reset Password (Verify OTP + New Password)
+          ══════════════════════════════════════════ */}
+            {step === 'resetPassword' && (
+              <form onSubmit={handleResetPassword} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">Verification Code (OTP)</label>
+                  <input
+                    type="text"
+                    required
+                    value={resetOtp}
+                    onChange={(e) => setResetOtp(e.target.value)}
+                    placeholder="Enter 6-digit OTP"
+                    className="w-full rounded-xl px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 outline-none border border-slate-200 bg-slate-50 focus:border-blue-600 focus:bg-white font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimum 8 characters"
+                    className="w-full rounded-xl px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 outline-none border border-slate-200 bg-slate-50 focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-sm font-semibold text-slate-700 mb-1.5">Confirm New Password</label>
+                  <input
+                    type="password"
+                    required
+                    minLength={8}
+                    value={confirmNewPassword}
+                    onChange={(e) => setConfirmNewPassword(e.target.value)}
+                    placeholder="Re-enter new password"
+                    className="w-full rounded-xl px-4 py-2.5 text-sm text-slate-800 placeholder-slate-400 outline-none border border-slate-200 bg-slate-50 focus:border-blue-600 focus:bg-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={isLoading}
+                  className="w-full py-3 rounded-xl text-white font-bold text-sm bg-blue-600 hover:bg-blue-700 disabled:opacity-60 transition-colors cursor-pointer"
+                >
+                  {isLoading ? 'Updating Password...' : 'Reset Password'}
+                </button>
+              </form>
+            )}
 
             {/* 1-Click Quick Demo Pill Bar */}
             <div className="mt-6 pt-4 border-t border-slate-100">

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { AlertCircle } from 'lucide-react';
 import { Modal } from '../common/Modal';
 import { CaseItem, CaseTask, StageId, UserRole } from '../../types';
 import { WORKFLOW_STAGES } from '../../data/mockData';
@@ -34,22 +35,19 @@ const getRoleTitle = (role: string): string => {
   }
 };
 
-const DEFAULT_STAFF: Array<{ name: string; role: UserRole; label: string }> = [
-  { name: 'Sarah Jenkins', role: 'writer', label: 'Sarah Jenkins (Petition Writer)' },
-  { name: 'David Miller, Esq.', role: 'reviewer', label: 'David Miller, Esq. (Senior Reviewer)' },
-  { name: 'Marcus Vance', role: 'writer', label: 'Marcus Vance (Editorial Researcher)' },
-  { name: 'Intake Desk', role: 'admin', label: 'Intake Desk (Staff)' },
-];
+const getDefaultDueDate = () => new Date(Date.now() + 7 * 86400000).toISOString().split('T')[0];
 
 export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onAddTask, cases = [] }) => {
   const [teamMembers, setTeamMembers] = useState<TeamMember[]>([]);
   const [title, setTitle] = useState('');
   const [selectedCaseId, setSelectedCaseId] = useState(cases[0]?.id || '');
   const [stageId, setStageId] = useState<StageId>(1);
-  const [assignedToName, setAssignedToName] = useState('Sarah Jenkins');
+  const [assignedToName, setAssignedToName] = useState('');
   const [assignedRole, setAssignedRole] = useState<UserRole>('writer');
-  const [dueDate, setDueDate] = useState('2026-12-31');
+  const [dueDate, setDueDate] = useState(getDefaultDueDate);
   const [priority, setPriority] = useState<CaseTask['priority']>('medium');
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [formError, setFormError] = useState<string | null>(null);
 
   useEffect(() => {
     if (cases.length > 0 && !selectedCaseId) {
@@ -57,25 +55,36 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onA
     }
   }, [cases, selectedCaseId]);
 
-  // Dynamically load active users (admins, writers, reviewers) from backend so created accounts appear immediately
+  // Dynamically load active non-client real team users from backend
   useEffect(() => {
     if (!isOpen) return;
+    setFormError(null);
+    setIsSubmitting(false);
+
     const fetchTeam = async () => {
       try {
         const res = await api.get('/users');
-        if (res.success && Array.isArray(res.data) && res.data.length > 0) {
-          const activeUsers = res.data.filter((u: any) => u.status !== 'Inactive');
-          setTeamMembers(activeUsers);
-          if (activeUsers.length > 0) {
-            const exists = activeUsers.some((u: any) => u.name === assignedToName);
+        if (res.success && Array.isArray(res.data)) {
+          const activeStaff = res.data.filter(
+            (u: any) =>
+              u.id &&
+              !String(u.id).startsWith('babel-staff-') &&
+              u.status !== 'Inactive' &&
+              u.role !== 'client' &&
+              u.name &&
+              u.name.trim().length > 0
+          );
+          setTeamMembers(activeStaff);
+          if (activeStaff.length > 0) {
+            const exists = activeStaff.some((u: any) => u.name === assignedToName);
             if (!exists) {
-              setAssignedToName(activeUsers[0].name);
-              setAssignedRole(activeUsers[0].role as UserRole);
+              setAssignedToName(activeStaff[0].name);
+              setAssignedRole(activeStaff[0].role as UserRole);
             }
           }
         }
-      } catch (err) {
-        console.warn('Could not fetch user team roster, using fallback:', err);
+      } catch (err: any) {
+        setFormError(err?.message || 'Could not load active team members from server.');
       }
     };
     fetchTeam();
@@ -86,45 +95,66 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onA
     const dbMember = teamMembers.find(m => m.name === name);
     if (dbMember) {
       setAssignedRole(dbMember.role);
-    } else {
-      const defaultMember = DEFAULT_STAFF.find(m => m.name === name);
-      if (defaultMember) {
-        setAssignedRole(defaultMember.role);
-      }
     }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!title.trim()) return;
+    if (isSubmitting) return;
+    setFormError(null);
 
+    if (!title.trim()) {
+      setFormError('Task title is required.');
+      return;
+    }
+    const targetCaseId = selectedCaseId || cases[0]?.id;
+    if (!targetCaseId) {
+      setFormError('No target case available. Please create a case first.');
+      return;
+    }
+    if (!assignedToName.trim()) {
+      setFormError('Please select an active team member.');
+      return;
+    }
+
+    setIsSubmitting(true);
     try {
       const data = await api.post('/tasks', {
-        caseId: selectedCaseId || (cases[0]?.id || 'default'),
+        caseId: targetCaseId,
         title: title.trim(),
         assignedRole,
-        assignedToName,
+        assignedToName: assignedToName.trim(),
         stageId,
         dueDate,
         priority
       });
 
-      if (data.success) {
+      if (data.success && data.data) {
         onAddTask(data.data);
         setTitle('');
+        setDueDate(getDefaultDueDate());
         onClose();
       } else {
-        alert('Failed to create task: ' + (data.error || 'Unknown error'));
+        setFormError(data.error || 'Failed to create task.');
       }
     } catch (err: any) {
-      alert(`Connection error: ${err.message}`);
+      setFormError(err.message || 'Connection error while creating task.');
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Create New Editorial Workflow Task" subtitle="Assign task to petition writers, editorial researchers, or administrators">
+    <Modal isOpen={isOpen} onClose={onClose} title="Create New Editorial Workflow Task" subtitle="Assign task to petition writers, reviewers, or administrators">
       <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-        {cases.length > 1 && (
+        {formError && (
+          <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{formError}</span>
+          </div>
+        )}
+
+        {cases.length > 0 && (
           <div>
             <label className="block text-slate-700 font-bold mb-1">Target Case File</label>
             <select
@@ -187,34 +217,28 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onA
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <div className="min-w-0">
             <div className="flex items-center justify-between mb-1">
-              <label className="block text-slate-700 font-bold">Assigned Babel Global Team</label>
+              <label className="block text-slate-700 font-bold">Assigned Team Member *</label>
               {teamMembers.length > 0 && (
                 <span className="text-[10px] text-blue-600 font-medium">
-                  {teamMembers.length} active member{teamMembers.length > 1 ? 's' : ''}
+                  {teamMembers.length} active
                 </span>
               )}
             </div>
             <select
+              required
               value={assignedToName}
               onChange={(e) => handleAssigneeChange(e.target.value)}
               className="w-full max-w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500 truncate font-medium"
             >
-              {teamMembers.length > 0 && (
-                <optgroup label="Created Team & Administrators">
-                  {teamMembers.map((member) => (
-                    <option key={member.id} value={member.name}>
-                      {member.name} ({getRoleTitle(member.role)})
-                    </option>
-                  ))}
-                </optgroup>
-              )}
-              <optgroup label="Default Editorial Roster">
-                {DEFAULT_STAFF.filter(d => !teamMembers.some(m => m.name.toLowerCase() === d.name.toLowerCase())).map((d) => (
-                  <option key={d.name} value={d.name}>
-                    {d.label}
+              {teamMembers.length === 0 ? (
+                <option value="">No active team members loaded</option>
+              ) : (
+                teamMembers.map((member) => (
+                  <option key={member.id} value={member.name}>
+                    {member.name} ({getRoleTitle(member.role)})
                   </option>
-                ))}
-              </optgroup>
+                ))
+              )}
             </select>
           </div>
 
@@ -222,6 +246,7 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onA
             <label className="block text-slate-700 font-bold mb-1">Due Date</label>
             <input
               type="date"
+              required
               value={dueDate}
               onChange={(e) => setDueDate(e.target.value)}
               className="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-slate-800 focus:outline-none focus:ring-2 focus:ring-blue-500"
@@ -230,11 +255,11 @@ export const NewTaskModal: React.FC<NewTaskModalProps> = ({ isOpen, onClose, onA
         </div>
 
         <div className="pt-4 border-t border-slate-100 flex flex-col-reverse sm:flex-row justify-end gap-2">
-          <button type="button" onClick={onClose} className="w-full sm:w-auto px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer">
+          <button type="button" onClick={onClose} disabled={isSubmitting} className="w-full sm:w-auto px-4 py-2 rounded-lg border border-slate-200 text-slate-700 font-semibold cursor-pointer disabled:opacity-50">
             Cancel
           </button>
-          <button type="submit" className="w-full sm:w-auto px-5 py-2 rounded-lg bg-blue-600 text-white font-bold shadow-sm hover:bg-blue-700 cursor-pointer">
-            Create Task
+          <button type="submit" disabled={isSubmitting || teamMembers.length === 0} className="w-full sm:w-auto px-5 py-2 rounded-lg bg-blue-600 text-white font-bold shadow-sm hover:bg-blue-700 cursor-pointer disabled:opacity-50">
+            {isSubmitting ? 'Creating...' : 'Create Task'}
           </button>
         </div>
       </form>

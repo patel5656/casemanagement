@@ -731,9 +731,18 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
 
   // Private staff notes (Staff-only notes stay private)
   const [staffNotes, setStaffNotes] = useState<string>(() => {
-    const local = (caseData?.id ? localStorage.getItem(`case_staff_notes_${caseData.id}`) : null) ||
-                  (caseData?.caseNumber ? localStorage.getItem(`case_staff_notes_${caseData.caseNumber}`) : null);
-    return local || caseData?.notes || 'Internal case notes for team review.';
+    const raw = (caseData as any)?.staffNotes ?? caseData?.notes ?? '';
+    if (typeof raw === 'string' && raw.trim().startsWith('{')) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (typeof parsed.staffNotes === 'string') return parsed.staffNotes;
+        if (typeof parsed.rawNotes === 'string') return parsed.rawNotes;
+        return '';
+      } catch {
+        return raw;
+      }
+    }
+    return typeof raw === 'string' ? raw : '';
   });
   const [isSavingNotes, setIsSavingNotes] = useState<boolean>(false);
 
@@ -751,20 +760,27 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   const [currentDueDate, setCurrentDueDate] = useState<string>(() => caseData?.targetFilingDate || '');
   const [isEditingDueDate, setIsEditingDueDate] = useState<boolean>(false);
 
-    // Editable Client Metadata (A5)
+  // Editable Client Metadata (persisted to PUT /clients/:clientId)
   const [clientNameInput, setClientNameInput] = useState<string>(() => caseData?.clientName || '');
   const [isEditingClientName, setIsEditingClientName] = useState<boolean>(false);
   const [clientEmailInput, setClientEmailInput] = useState<string>(() => caseData?.clientEmail || '');
   const [isEditingClientEmail, setIsEditingClientEmail] = useState<boolean>(false);
-  const [clientPhoneInput, setClientPhoneInput] = useState<string>(() => (caseData as any)?.clientPhone || (caseData as any)?.phone || '+1 (555) 012-3456');
+  const [clientPhoneInput, setClientPhoneInput] = useState<string>(() => (caseData as any)?.clientPhone || (caseData as any)?.client?.phone || '');
   const [isEditingClientPhone, setIsEditingClientPhone] = useState<boolean>(false);
-  const [assignedReviewerState, setAssignedReviewerState] = useState<string>(() => caseData?.assignedReviewer || 'David K. Miller');
+  const [assignedReviewerState, setAssignedReviewerState] = useState<string>(() => caseData?.assignedReviewer || '');
   const [isEditingReviewer, setIsEditingReviewer] = useState<boolean>(false);
   const [autoSaveNotification, setAutoSaveNotification] = useState<string | null>(null);
+  const [overviewSaveError, setOverviewSaveError] = useState<string | null>(null);
 
   const triggerSaveNotification = (msg: string) => {
+    setOverviewSaveError(null);
     setAutoSaveNotification(msg);
-    setTimeout(() => setAutoSaveNotification(null), 3000);
+    setTimeout(() => setAutoSaveNotification(null), 3500);
+  };
+
+  const triggerSaveError = (msg: string) => {
+    setAutoSaveNotification(null);
+    setOverviewSaveError(msg);
   };
 
   const [currentStatus, setCurrentStatus] = useState<string>(() => {
@@ -778,187 +794,229 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   const [isEditingStatus, setIsEditingStatus] = useState<boolean>(false);
 
   useEffect(() => {
-    if (caseData?.assignedWriter) {
-      setCurrentWriter(caseData.assignedWriter);
-    }
-    if (caseData?.targetFilingDate) {
-      setCurrentDueDate(caseData.targetFilingDate);
-    }
+    setCurrentWriter(caseData?.assignedWriter || '');
+    setAssignedReviewerState(caseData?.assignedReviewer || '');
+    setCurrentDueDate(caseData?.targetFilingDate || '');
+    setClientNameInput(caseData?.clientName || '');
+    setClientEmailInput(caseData?.clientEmail || '');
+    setClientPhoneInput((caseData as any)?.clientPhone || (caseData as any)?.client?.phone || '');
     if (caseData?.status) {
-      setCurrentStatus(caseData.status);
+      setCurrentStatus(caseData.status === 'Draft' ? 'In Progress' : caseData.status);
     }
     const fetchTeam = async () => {
       try {
         const res = await api.get('/users');
         if (res.success && Array.isArray(res.data)) {
-          setTeamWriters(res.data.filter((u: any) => u.status !== 'Inactive' && (u.role === 'writer' || u.role === 'admin')));
+          setTeamWriters(
+            res.data.filter(
+              (u: any) =>
+                u.id &&
+                !String(u.id).startsWith('babel-staff-') &&
+                u.status !== 'Inactive' &&
+                u.role !== 'client'
+            )
+          );
         }
       } catch (err) {
         console.warn('Failed to load team in CaseDetailView:', err);
       }
     };
     fetchTeam();
-  }, [caseData?.assignedWriter, caseData?.targetFilingDate, caseData?.status]);
+  }, [caseData?.id, caseData?.assignedWriter, caseData?.assignedReviewer, caseData?.targetFilingDate, caseData?.status, caseData?.clientName, caseData?.clientEmail]);
 
-  
+  const resolveClientId = () => caseData?.clientId || (caseData as any)?.client?.id || '';
+
   const handleSaveClientName = async (newName: string) => {
     const val = newName.trim();
     if (!val) return;
-    setClientNameInput(val);
-    setIsEditingClientName(false);
-    caseData.clientName = val;
+    const clientId = resolveClientId();
+    if (!clientId) {
+      triggerSaveError('Cannot update client name: missing client record ID.');
+      return;
+    }
     try {
-      if (caseData.id) localStorage.setItem(`case_client_name_${caseData.id}`, val);
-      if (caseData.caseNumber) localStorage.setItem(`case_client_name_${caseData.caseNumber}`, val);
-      await api.patch(`/cases/${caseData.id}`, { clientName: val });
-    } catch {}
-    if (onUpdateCase) onUpdateCase(caseData.id, { clientName: val });
-    triggerSaveNotification('✓ Client name updated and saved automatically');
+      const res = await api.put(`/clients/${clientId}`, { name: val });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected client name update.');
+      }
+      setClientNameInput(val);
+      setIsEditingClientName(false);
+      if (onUpdateCase) onUpdateCase(caseData.id, { clientName: val });
+      triggerSaveNotification('✓ Client name saved to database');
+    } catch (err: any) {
+      setClientNameInput(caseData.clientName || '');
+      triggerSaveError(`Failed to save client name: ${err?.message || 'Server error'}`);
+    }
   };
 
   const handleSaveClientEmail = async (newEmail: string) => {
     const val = newEmail.trim();
     if (!val) return;
-    setClientEmailInput(val);
-    setIsEditingClientEmail(false);
-    caseData.clientEmail = val;
+    const clientId = resolveClientId();
+    if (!clientId) {
+      triggerSaveError('Cannot update client email: missing client record ID.');
+      return;
+    }
     try {
-      if (caseData.id) localStorage.setItem(`case_client_email_${caseData.id}`, val);
-      if (caseData.caseNumber) localStorage.setItem(`case_client_email_${caseData.caseNumber}`, val);
-      await api.patch(`/cases/${caseData.id}`, { clientEmail: val });
-    } catch {}
-    if (onUpdateCase) onUpdateCase(caseData.id, { clientEmail: val });
-    triggerSaveNotification('✓ Client email updated and saved automatically');
+      const res = await api.put(`/clients/${clientId}`, { email: val });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected client email update.');
+      }
+      setClientEmailInput(val);
+      setIsEditingClientEmail(false);
+      if (onUpdateCase) onUpdateCase(caseData.id, { clientEmail: val });
+      triggerSaveNotification('✓ Client email saved to database');
+    } catch (err: any) {
+      setClientEmailInput(caseData.clientEmail || '');
+      triggerSaveError(`Failed to save client email: ${err?.message || 'Server error'}`);
+    }
   };
 
   const handleSaveClientPhone = async (newPhone: string) => {
     const val = newPhone.trim();
     if (!val) return;
-    setClientPhoneInput(val);
-    setIsEditingClientPhone(false);
-    (caseData as any).clientPhone = val;
+    const clientId = resolveClientId();
+    if (!clientId) {
+      triggerSaveError('Cannot update client phone: missing client record ID.');
+      return;
+    }
     try {
-      if (caseData.id) localStorage.setItem(`case_client_phone_${caseData.id}`, val);
-      if (caseData.caseNumber) localStorage.setItem(`case_client_phone_${caseData.caseNumber}`, val);
-      await api.patch(`/cases/${caseData.id}`, { clientPhone: val });
-    } catch {}
-    triggerSaveNotification('✓ Client WhatsApp/Phone updated and saved automatically');
+      const res = await api.put(`/clients/${clientId}`, { phone: val });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected client phone update.');
+      }
+      setClientPhoneInput(val);
+      setIsEditingClientPhone(false);
+      if (onUpdateCase) onUpdateCase(caseData.id, { clientPhone: val } as any);
+      triggerSaveNotification('✓ Client phone saved to database');
+    } catch (err: any) {
+      setClientPhoneInput((caseData as any)?.clientPhone || (caseData as any)?.client?.phone || '');
+      triggerSaveError(`Failed to save client phone: ${err?.message || 'Server error'}`);
+    }
   };
 
   const handleUpdateAssignedReviewer = async (newReviewer: string) => {
+    const prevReviewer = assignedReviewerState;
     setAssignedReviewerState(newReviewer);
     setIsEditingReviewer(false);
-    caseData.assignedReviewer = newReviewer;
     try {
-      if (caseData.id) localStorage.setItem(`case_reviewer_${caseData.id}`, newReviewer);
-      if (caseData.caseNumber) localStorage.setItem(`case_reviewer_${caseData.caseNumber}`, newReviewer);
-      await api.patch(`/cases/${caseData.id}`, { assignedReviewer: newReviewer });
-    } catch {}
-    if (onUpdateCase) onUpdateCase(caseData.id, { assignedReviewer: newReviewer });
-    // Also update task st4-3 in stageGroups
-    setStageGroups(prev => prev.map(g => {
-      if (g.id !== 4) return g;
-      return {
-        ...g,
-        tasks: g.tasks.map(t => {
-          if (t.id === 'st4-3' || t.name.includes('Review & Approval')) {
-            return { ...t, assignedStaffName: newReviewer };
-          }
-          return t;
-        })
-      };
-    }));
-    triggerSaveNotification(`✓ Reviewer updated to ${newReviewer} and saved automatically`);
+      const res = await api.patch(`/cases/${caseData.id}`, { assignedReviewer: newReviewer || null });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected reviewer update.');
+      }
+      if (onUpdateCase) onUpdateCase(caseData.id, { assignedReviewer: newReviewer });
+      setStageGroups(prev => prev.map(g => {
+        if (g.id !== 4) return g;
+        return {
+          ...g,
+          tasks: g.tasks.map(t => {
+            if (t.id === 'st4-3' || t.name.includes('Review & Approval')) {
+              return { ...t, assignedStaffName: newReviewer };
+            }
+            return t;
+          })
+        };
+      }));
+      triggerSaveNotification(`✓ Assigned reviewer updated to ${newReviewer || 'Unassigned'}`);
+    } catch (err: any) {
+      setAssignedReviewerState(prevReviewer);
+      triggerSaveError(`Failed to update reviewer: ${err?.message || 'Server error'}`);
+    }
   };
 
   const handleUpdateCaseWriter = async (newWriter: string) => {
+    const prevWriter = currentWriter;
     setCurrentWriter(newWriter);
     setIsEditingWriter(false);
-    caseData.assignedWriter = newWriter;
     try {
-      if (caseData.id) localStorage.setItem(`case_writer_${caseData.id}`, newWriter);
-      if (caseData.caseNumber) localStorage.setItem(`case_writer_${caseData.caseNumber}`, newWriter);
-    } catch {}
-    try {
-      updateStaffDriveAccess(caseData, newWriter);
-    } catch (e) {}
-    if (onUpdateCase) {
-      onUpdateCase(caseData.id, { assignedWriter: newWriter });
-    }
-    window.dispatchEvent(new CustomEvent('case_updated', {
-      detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, assignedWriter: newWriter }
-    }));
-    try {
-      await api.patch(`/cases/${caseData.id}`, { assignedWriter: newWriter });
-    } catch (err) {
-      console.error('Failed to update assigned writer:', err);
+      const res = await api.patch(`/cases/${caseData.id}`, { assignedWriter: newWriter || null });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected assigned staff update.');
+      }
+      if (onUpdateCase) {
+        onUpdateCase(caseData.id, { assignedWriter: newWriter });
+      }
+      window.dispatchEvent(new CustomEvent('case_updated', {
+        detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, assignedWriter: newWriter }
+      }));
+      triggerSaveNotification(`✓ Assigned staff updated to ${newWriter || 'Unassigned'}`);
+    } catch (err: any) {
+      setCurrentWriter(prevWriter);
+      triggerSaveError(`Failed to update assigned staff: ${err?.message || 'Server error'}`);
     }
   };
 
   const handleUpdateDueDate = async (newDate: string) => {
+    const prevDate = currentDueDate;
     setCurrentDueDate(newDate);
     setIsEditingDueDate(false);
-    caseData.targetFilingDate = newDate;
     try {
-      if (caseData.id) localStorage.setItem(`case_due_date_${caseData.id}`, newDate);
-      if (caseData.caseNumber) localStorage.setItem(`case_due_date_${caseData.caseNumber}`, newDate);
-    } catch {}
-    if (onUpdateCase) {
-      onUpdateCase(caseData.id, { targetFilingDate: newDate });
-    }
-    window.dispatchEvent(new CustomEvent('case_updated', {
-      detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, targetFilingDate: newDate }
-    }));
-    try {
-      await api.patch(`/cases/${caseData.id}`, { targetFilingDate: newDate });
-    } catch (err) {
-      console.error('Failed to update due date:', err);
+      const res = await api.patch(`/cases/${caseData.id}`, { targetFilingDate: newDate });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected due date update.');
+      }
+      if (onUpdateCase) {
+        onUpdateCase(caseData.id, { targetFilingDate: newDate });
+      }
+      window.dispatchEvent(new CustomEvent('case_updated', {
+        detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, targetFilingDate: newDate }
+      }));
+      triggerSaveNotification('✓ Target due date saved');
+    } catch (err: any) {
+      setCurrentDueDate(prevDate);
+      triggerSaveError(`Failed to update due date: ${err?.message || 'Server error'}`);
     }
   };
 
   const handleUpdateCaseStatus = async (newStatus: string) => {
+    const prevStatus = currentStatus;
     setCurrentStatus(newStatus);
     setIsEditingStatus(false);
-    caseData.status = newStatus;
     try {
-      if (caseData.id) localStorage.setItem(`case_status_${caseData.id}`, newStatus);
-      if (caseData.caseNumber) localStorage.setItem(`case_status_${caseData.caseNumber}`, newStatus);
-    } catch {}
-    if (onUpdateCase) {
-      onUpdateCase(caseData.id, { status: newStatus });
-    }
-    window.dispatchEvent(new CustomEvent('case_updated', {
-      detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, status: newStatus }
-    }));
-    try {
-      await api.patch(`/cases/${caseData.id}`, { status: newStatus });
-    } catch (err) {
-      console.error('Failed to update status:', err);
+      const res = await api.patch(`/cases/${caseData.id}`, { status: newStatus });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected status update.');
+      }
+      if (onUpdateCase) {
+        onUpdateCase(caseData.id, { status: newStatus });
+      }
+      window.dispatchEvent(new CustomEvent('case_updated', {
+        detail: { caseId: caseData.id, caseNumber: caseData.caseNumber, status: newStatus }
+      }));
+      triggerSaveNotification(`✓ Case status updated to ${newStatus}`);
+    } catch (err: any) {
+      setCurrentStatus(prevStatus);
+      triggerSaveError(`Failed to update case status: ${err?.message || 'Server error'}`);
     }
   };
 
-  // Google Workspace registered staff accounts
+  // Real active team accounts returned by GET /users
   const allStaffAccounts = React.useMemo(() => {
     const map = new Map<string, { id: string; name: string; role: string; email: string }>();
-    GOOGLE_WORKSPACE_STAFF.forEach(s => map.set(s.name, s));
     teamWriters.forEach(w => {
-      if (w.name) map.set(w.name, { id: w.id, name: w.name, role: w.role, email: w.email || '' });
+      if (w.name) map.set(w.name.toLowerCase(), { id: w.id, name: w.name, role: w.role, email: w.email || '' });
     });
     return Array.from(map.values());
   }, [teamWriters]);
 
-  // Save private staff notes
+  // Save private staff notes cleanly (backend saveCase merges staffNotes without overwriting workflowTasks)
   const handleSaveStaffNotes = async () => {
     setIsSavingNotes(true);
+    setOverviewSaveError(null);
     try {
-      if (caseData?.id) localStorage.setItem(`case_staff_notes_${caseData.id}`, staffNotes);
-      if (caseData?.caseNumber) localStorage.setItem(`case_staff_notes_${caseData.caseNumber}`, staffNotes);
-      caseData.notes = staffNotes;
-      await api.patch(`/cases/${caseData.id}`, { notes: staffNotes });
-      alert('Private staff notes saved successfully.');
+      const res = await api.patch(`/cases/${caseData.id}`, { notes: staffNotes });
+      if (!res || !res.success) {
+        throw new Error(res?.error || 'Server rejected notes update.');
+      }
+      if (onUpdateCase) {
+        onUpdateCase(caseData.id, {
+          notes: res.data?.notes ?? staffNotes,
+          staffNotes
+        } as any);
+      }
+      triggerSaveNotification('✓ Private staff notes saved to database');
     } catch (err: any) {
-      console.error('Failed to save notes:', err);
-      alert('Private staff notes saved locally.');
+      triggerSaveError(`Failed to save private staff notes: ${err?.message || 'Server error'}`);
     } finally {
       setIsSavingNotes(false);
     }
@@ -2621,22 +2679,22 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                   {(userRole === 'admin' || userRole === 'superadmin') && (
                     <button
                       type="button"
-                      onClick={() => {
-                        handleSaveClientName(clientNameInput);
-                        handleSaveClientEmail(clientEmailInput);
-                        handleSaveClientPhone(clientPhoneInput);
-                        handleUpdateCaseWriter(currentWriter);
-                        handleUpdateCaseStatus(currentStatus);
-                        handleSaveStaffNotes();
-                        triggerSaveNotification('All changes saved successfully');
-                      }}
-                      className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-2xs"
+                      onClick={() => handleSaveStaffNotes()}
+                      disabled={isSavingNotes}
+                      className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
                     >
-                      Save Changes
+                      {isSavingNotes ? 'Saving...' : 'Save Changes'}
                     </button>
                   )}
                 </div>
               </div>
+
+              {overviewSaveError && (
+                <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-2">
+                  <span>{overviewSaveError}</span>
+                  <button type="button" onClick={() => setOverviewSaveError(null)} className="text-rose-500 hover:text-rose-800 font-bold cursor-pointer">×</button>
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 text-xs">
                 {/* 1. Client Name (Editable - A5) */}
@@ -2740,7 +2798,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       </button>
                     </div>
                   ) : (
-                    <span className="font-medium text-slate-800 block truncate">{clientPhoneInput}</span>
+                    <span className="font-medium text-slate-800 block truncate">{clientPhoneInput || 'Not provided'}</span>
                   )}
                 </div>
 
@@ -2773,9 +2831,9 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       className="w-full text-xs p-1.5 bg-white border border-blue-400 rounded font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
                     >
                       <option value="">Unassigned</option>
-                      {GOOGLE_WORKSPACE_STAFF.filter(s => s.status === 'Active').map(w => (
+                      {allStaffAccounts.map(w => (
                         <option key={w.id} value={w.name}>
-                          {w.name} ({w.email})
+                          {w.name} ({w.role})
                         </option>
                       ))}
                     </select>
@@ -2806,15 +2864,16 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       onChange={(e) => handleUpdateAssignedReviewer(e.target.value)}
                       className="w-full text-xs p-1.5 bg-white border border-blue-400 rounded font-bold text-slate-800 focus:ring-2 focus:ring-blue-500"
                     >
-                      {GOOGLE_WORKSPACE_STAFF.filter(s => s.status === 'Active' && (s.role === 'reviewer' || s.role === 'admin')).map(w => (
+                      <option value="">Unassigned</option>
+                      {allStaffAccounts.filter(s => s.role === 'reviewer' || s.role === 'admin' || s.role === 'superadmin').map(w => (
                         <option key={w.id} value={w.name}>
-                          {w.name} ({w.email})
+                          {w.name} ({w.role})
                         </option>
                       ))}
                     </select>
                   ) : (
-                    <span className="font-bold text-slate-800 block truncate">
-                      {assignedReviewerState}
+                    <span className={`font-bold block truncate ${assignedReviewerState ? 'text-slate-800' : 'text-slate-400 italic'}`}>
+                      {assignedReviewerState || 'Unassigned'}
                     </span>
                   )}
                 </div>
@@ -2900,7 +2959,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       Proposed Endeavor Statement (Dhanasar Prong 1)
                     </span>
                     <p className="font-medium text-slate-800 leading-relaxed bg-slate-50 p-2.5 rounded-lg border border-slate-200 text-xs">
-                      {caseData.dhanasar?.prong1?.endeavorSummary || caseData.fieldCategory || 'Advancing foundational machine learning models and high-throughput infrastructure to solve national-scale computational challenges.'}
+                      {caseData.dhanasar?.prong1?.endeavorSummary || caseData.fieldCategory || 'No proposed endeavor statement recorded yet.'}
                     </p>
                   </div>
                 )}
