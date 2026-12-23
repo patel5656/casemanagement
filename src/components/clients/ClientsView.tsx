@@ -115,7 +115,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     citationsCount: 0,
     publicationsCount: 0,
     patentsCount: 0,
-    password: 'password123',
+    password: '',
     assignedWriter: 'Petition Drafter 1'
   });
 
@@ -131,7 +131,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
       citationsCount: 0,
       publicationsCount: 0,
       patentsCount: 0,
-      password: 'password123',
+      password: '',
       assignedWriter: teamWriters[0]?.name || 'Petition Drafter 1'
     });
     setAddErrorMsg('');
@@ -170,7 +170,7 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
     setIsCreating(true);
     setAddErrorMsg('');
     try {
-      const payload = {
+      const payload: Record<string, any> = {
         name: addForm.name.trim(),
         email: addForm.email.trim().toLowerCase(),
         phone: addForm.phone.trim() ? addForm.phone.replace(/\D/g, '').slice(0, 10) : '+1 (555) 012-3456',
@@ -181,14 +181,21 @@ export const ClientsView: React.FC<ClientsViewProps> = ({
         citationsCount: Number(addForm.citationsCount) || 0,
         publicationsCount: Number(addForm.publicationsCount) || 0,
         patentsCount: Number(addForm.patentsCount) || 0,
-        password: addForm.password || 'password123',
         assignedWriter: addForm.assignedWriter || 'Petition Drafter 1'
       };
+      if (addForm.password && addForm.password.trim().length > 0) {
+        payload.password = addForm.password.trim();
+      }
 
       const res = await api.post('/clients', payload);
       if (res.success && res.data) {
         setIsAddModalOpen(false);
         resetAddForm();
+        if (res.passwordSetupRequired) {
+          setToastMsg(
+            res.message || `Client "${res.data.name}" created without a password. They must use "Forgot Password" with ${res.data.email} to set one.`
+          );
+        }
         await fetchClientsFromDb();
         if (onClientUpdated) {
           await onClientUpdated();

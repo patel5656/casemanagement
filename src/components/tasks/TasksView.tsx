@@ -30,6 +30,7 @@ import { api } from '../../services/api';
 interface TasksViewProps {
   tasks: CaseTask[];
   userRole: UserRole;
+  currentUser?: { id: string; name: string; email: string; role: UserRole } | null;
   cases?: CaseItem[];
   onAddTask?: (task: CaseTask) => void;
 }
@@ -37,9 +38,11 @@ interface TasksViewProps {
 export const TasksView: React.FC<TasksViewProps> = ({ 
   tasks: initialTasks, 
   userRole, 
+  currentUser = null,
   cases = [], 
   onAddTask 
 }) => {
+  const canDeleteTasks = userRole === 'superadmin' || userRole === 'admin';
   const [tasks, setTasks] = useState<CaseTask[]>(initialTasks);
   const [activeView, setActiveView] = useState<'list' | 'kanban'>('kanban');
   const [searchTerm, setSearchTerm] = useState('');
@@ -53,9 +56,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
   const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [teamMembers, setTeamMembers] = useState<any[]>([]);
 
   const showToast = (msg: string) => {
+    setErrorMessage(null);
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
@@ -70,13 +75,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
   // Fetch fresh tasks and team members from API on mount
   const fetchTasks = async () => {
     setIsLoading(true);
+    setErrorMessage(null);
     try {
       const res = await api.get('/tasks');
       if (res.success && Array.isArray(res.data)) {
         setTasks(res.data);
+      } else {
+        setErrorMessage(res?.error || 'Failed to load tasks from server.');
       }
     } catch (err: any) {
-      console.error('Failed to load tasks:', err);
+      setErrorMessage(err?.message || 'Failed to load tasks from server.');
     } finally {
       setIsLoading(false);
     }
@@ -88,7 +96,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
       try {
         const res = await api.get('/users');
         if (res.success && Array.isArray(res.data)) {
-          setTeamMembers(res.data.filter((u: any) => u.status !== 'Inactive'));
+          setTeamMembers(
+            res.data.filter(
+              (u: any) =>
+                u.id &&
+                !String(u.id).startsWith('babel-staff-') &&
+                u.status !== 'Inactive' &&
+                u.role !== 'client'
+            )
+          );
         }
       } catch (err) {
         console.warn('Failed to load team members:', err);
@@ -103,7 +119,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     if (!task) return;
 
     const newStatus = !task.completed;
-    // Optimistic update
+    setErrorMessage(null);
     setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: newStatus } : t));
 
     try {
@@ -111,22 +127,23 @@ export const TasksView: React.FC<TasksViewProps> = ({
       if (res.success) {
         showToast(newStatus ? 'Task marked as completed! ✓' : 'Task reopened');
       } else {
-        // Revert on failure
         setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
-        alert('Failed to update task status');
+        setErrorMessage(res?.error || 'Failed to update task status.');
       }
     } catch (err: any) {
       setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
-      console.error('Error toggling task completion:', err);
+      setErrorMessage(err?.message || 'Failed to update task status.');
     }
   };
 
-  // Move task to another stage
+  // Move task to another stage (with revert on failure)
   const handleMoveStage = async (taskId: string, newStageId: number) => {
     const task = tasks.find(t => t.id === taskId);
     if (!task) return;
 
+    const prevStage = task.stageId;
     const clampedStage = Math.max(1, Math.min(7, newStageId)) as StageId;
+    setErrorMessage(null);
     setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: clampedStage } : t));
 
     try {
@@ -134,35 +151,59 @@ export const TasksView: React.FC<TasksViewProps> = ({
       if (res.success) {
         const stageName = WORKFLOW_STAGES.find(s => s.id === clampedStage)?.name || `Stage ${clampedStage}`;
         showToast(`Moved task to ${stageName}`);
+      } else {
+        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
+        setErrorMessage(res?.error || 'Failed to move task stage.');
       }
-    } catch (err) {
-      console.error('Error updating task stage:', err);
+    } catch (err: any) {
+      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
+      setErrorMessage(err?.message || 'Failed to move task stage.');
     }
   };
 
-  // Change priority directly
+  // Change priority directly (with revert on failure)
   const handleChangePriority = async (taskId: string, newPriority: CaseTask['priority']) => {
+    const task = tasks.find(t => t.id === taskId);
+    if (!task) return;
+    const prevPriority = task.priority;
+    setErrorMessage(null);
     setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: newPriority } : t));
     try {
-      await api.patch(`/tasks/${taskId}`, { priority: newPriority });
-      showToast(`Priority updated to ${newPriority.toUpperCase()}`);
-    } catch (err) {
-      console.error('Error updating priority:', err);
+      const res = await api.patch(`/tasks/${taskId}`, { priority: newPriority });
+      if (res.success) {
+        showToast(`Priority updated to ${newPriority.toUpperCase()}`);
+      } else {
+        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
+        setErrorMessage(res?.error || 'Failed to update task priority.');
+      }
+    } catch (err: any) {
+      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
+      setErrorMessage(err?.message || 'Failed to update task priority.');
     }
   };
 
-  // Delete task
+  // Delete task (admin/superadmin only, with revert on failure)
   const handleDeleteTask = async (taskId: string, title: string) => {
+    if (!canDeleteTasks) {
+      setErrorMessage('Only Administrators and Super Administrators can delete tasks.');
+      return;
+    }
     if (!window.confirm(`Are you sure you want to delete task "${title}"?`)) return;
 
+    const prevTasks = tasks;
+    setErrorMessage(null);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     try {
       const res = await api.delete(`/tasks/${taskId}`);
       if (res.success) {
         showToast('Task deleted successfully');
+      } else {
+        setTasks(prevTasks);
+        setErrorMessage(res?.error || 'Failed to delete task.');
       }
-    } catch (err) {
-      console.error('Error deleting task:', err);
+    } catch (err: any) {
+      setTasks(prevTasks);
+      setErrorMessage(err?.message || 'Failed to delete task.');
     }
   };
 
@@ -172,6 +213,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     if (!editingTask) return;
 
     setIsSavingEdit(true);
+    setErrorMessage(null);
     try {
       const res = await api.patch(`/tasks/${editingTask.id}`, {
         title: editingTask.title,
@@ -187,9 +229,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
         setTasks(prev => prev.map(t => t.id === editingTask.id ? res.data : t));
         showToast('Task details updated successfully');
         setEditingTask(null);
+      } else {
+        setErrorMessage(res?.error || 'Failed to save task changes.');
       }
     } catch (err: any) {
-      alert(`Save failed: ${err.message}`);
+      setErrorMessage(err?.message || 'Failed to save task changes.');
     } finally {
       setIsSavingEdit(false);
     }
@@ -335,6 +379,19 @@ export const TasksView: React.FC<TasksViewProps> = ({
             <span>{toastMessage}</span>
           </div>
           <button onClick={() => setToastMessage(null)} className="text-white hover:text-emerald-200 cursor-pointer">
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Error Banner */}
+      {errorMessage && (
+        <div className="bg-rose-50 border border-rose-200 text-rose-700 px-4 py-3 rounded-xl flex items-center justify-between text-xs font-medium">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMessage}</span>
+          </div>
+          <button onClick={() => setErrorMessage(null)} className="text-rose-500 hover:text-rose-800 cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -564,14 +621,16 @@ export const TasksView: React.FC<TasksViewProps> = ({
                       <Edit3 className="w-3.5 h-3.5" />
                     </button>
 
-                    {/* Delete Button */}
-                    <button
-                      onClick={() => handleDeleteTask(task.id, task.title)}
-                      title="Delete Task"
-                      className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                    {/* Delete Button (Admin/Superadmin only) */}
+                    {canDeleteTasks && (
+                      <button
+                        onClick={() => handleDeleteTask(task.id, task.title)}
+                        title="Delete Task"
+                        className="p-1.5 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-lg transition-colors cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
                   </div>
                 </div>
               );

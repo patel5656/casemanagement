@@ -38,6 +38,7 @@ interface CasesListViewProps {
   onSelectCase: (caseId: string) => void;
   openNewCaseModal: () => void;
   userRole?: UserRole;
+  globalSearchQuery?: string;
   onArchiveCase?: (caseId: string) => void;
   onDeleteCase?: (caseId: string) => void;
 }
@@ -47,6 +48,7 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
   onSelectCase,
   openNewCaseModal,
   userRole = 'admin',
+  globalSearchQuery = '',
   onArchiveCase,
   onDeleteCase,
 }) => {
@@ -86,12 +88,12 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
 
   const menuRef = useRef<HTMLDivElement | null>(null);
 
-  // Close admin action menu when clicking outside
+  // Close admin action menu when clicking outside any menu container
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
-        setActiveMenuCaseId(null);
-      }
+      const target = event.target as HTMLElement | null;
+      if (target && target.closest('[data-case-action-menu]')) return;
+      setActiveMenuCaseId(null);
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
@@ -168,13 +170,16 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
     selectedStaff !== 'all' ||
     isStageFiltered;
 
+  const effectiveSearch = (searchTerm || globalSearchQuery || '').toLowerCase().trim();
+
   const filteredCases = cases.filter(c => {
-    // 1. Search filter: client name, case ID, field, email
-    const term = searchTerm.toLowerCase().trim();
+    // 1. Search filter: client name, case ID, field, email, title
+    const term = effectiveSearch;
     const matchesSearch = !term || (
       (c.clientName && c.clientName.toLowerCase().includes(term)) ||
       (c.caseNumber && c.caseNumber.toLowerCase().includes(term)) ||
       (c.fieldCategory && c.fieldCategory.toLowerCase().includes(term)) ||
+      ((c as any).title && String((c as any).title).toLowerCase().includes(term)) ||
       (c.clientEmail && c.clientEmail.toLowerCase().includes(term))
     );
 
@@ -269,6 +274,7 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
               <option value="O-1">O-1</option>
               <option value="Profile Building">Profile Building</option>
               <option value="Resume Building">Resume Building</option>
+              <option value="Mexico TR Visa">Mexico TR Visa</option>
             </select>
           </div>
 
@@ -383,16 +389,10 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
             </thead>
             <tbody className="divide-y divide-slate-100">
               {filteredCases.map((c) => {
-                const localWriter = (c.id ? localStorage.getItem(`case_writer_${c.id}`) : null) ||
-                                    (c.caseNumber ? localStorage.getItem(`case_writer_${c.caseNumber}`) : null);
-                const assignedName = (localWriter && localWriter.trim() && localWriter !== 'Unassigned')
-                  ? localWriter.trim()
-                  : (c.assignedWriter && c.assignedWriter.trim() && c.assignedWriter !== 'Unassigned' ? c.assignedWriter.trim() : null);
-
-                const localDueDate = (c.id ? localStorage.getItem(`case_due_date_${c.id}`) : null) ||
-                                     (c.caseNumber ? localStorage.getItem(`case_due_date_${c.caseNumber}`) : null);
-                const displayDueDate = localDueDate || c.targetFilingDate;
-
+                const assignedName = c.assignedWriter && c.assignedWriter.trim() && c.assignedWriter !== 'Unassigned'
+                  ? c.assignedWriter.trim()
+                  : null;
+                const displayDueDate = c.targetFilingDate;
                 const isMenuOpen = activeMenuCaseId === c.id;
 
                 return (
@@ -460,7 +460,7 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
 
                         {/* Administrator-Only Action Menu */}
                         {isAdmin && (
-                          <div className="relative">
+                          <div className="relative" data-case-action-menu="true">
                             <button
                               type="button"
                               onClick={(e) => {
@@ -561,7 +561,7 @@ export const CasesListView: React.FC<CasesListViewProps> = ({
                   </div>
 
                   {isAdmin && (
-                    <div className="relative">
+                    <div className="relative" data-case-action-menu="true">
                       <button
                         type="button"
                         onClick={(e) => {

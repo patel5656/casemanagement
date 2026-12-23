@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { StatusBadge } from '../common/Badge';
+import { UserRole } from '../../types';
 
 export interface AdminUser {
   id: string;
@@ -34,11 +35,24 @@ export interface AdminUser {
   createdAt?: string;
 }
 
-export const AdminManagementView: React.FC = () => {
+interface AdminManagementViewProps {
+  userRole?: UserRole;
+  currentUser?: { id: string; name: string; email: string; role: UserRole } | null;
+}
+
+export const AdminManagementView: React.FC<AdminManagementViewProps> = ({
+  userRole = 'admin',
+  currentUser = null
+}) => {
+  const isSuperAdmin = userRole === 'superadmin';
+  const canManageTarget = (target: AdminUser) => isSuperAdmin || target.role !== 'superadmin';
+
   const [admins, setAdmins] = useState<AdminUser[]>([]);
   const [allCases, setAllCases] = useState<any[]>([]);
   const [allTasks, setAllTasks] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [fetchError, setFetchError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [roleFilter, setRoleFilter] = useState<string>('all');
@@ -66,6 +80,8 @@ export const AdminManagementView: React.FC = () => {
 
   const fetchAdmins = async () => {
     setLoading(true);
+    setFetchError(null);
+    setActionError(null);
     try {
       const [usersRes, casesRes, tasksRes] = await Promise.allSettled([
         api.get('/users'),
@@ -74,20 +90,33 @@ export const AdminManagementView: React.FC = () => {
       ]);
 
       if (usersRes.status === 'fulfilled' && usersRes.value?.success && Array.isArray(usersRes.value.data)) {
-        setAdmins(usersRes.value.data);
+        // Exclude synthetic non-DB fallback staff entries (e.g. babel-staff-*)
+        const realUsers = usersRes.value.data.filter(
+          (u: AdminUser) => u.id && !String(u.id).startsWith('babel-staff-')
+        );
+        setAdmins(realUsers);
       } else {
         setAdmins([]);
+        const reason = usersRes.status === 'rejected'
+          ? usersRes.reason?.message
+          : usersRes.value?.error;
+        setFetchError(reason || 'Failed to load team accounts from server.');
       }
 
       if (casesRes.status === 'fulfilled' && casesRes.value?.success && Array.isArray(casesRes.value.data)) {
-        setAllCases(casesRes.value.data);
+        setAllCases(
+          casesRes.value.data.map((c: any) => ({
+            ...c,
+            clientName: c.client?.name || c.clientName || 'Unknown Client'
+          }))
+        );
       }
 
       if (tasksRes.status === 'fulfilled' && tasksRes.value?.success && Array.isArray(tasksRes.value.data)) {
         setAllTasks(tasksRes.value.data);
       }
     } catch (err: any) {
-      console.error('Error fetching admin accounts from backend:', err.message);
+      setFetchError(err.message || 'Failed to load team directory.');
       setAdmins([]);
     } finally {
       setLoading(false);
@@ -110,6 +139,10 @@ export const AdminManagementView: React.FC = () => {
   };
 
   const handleOpenEditModal = (admin: AdminUser) => {
+    if (!canManageTarget(admin)) {
+      setActionError('Only Super Administrators can edit Super Administrator accounts.');
+      return;
+    }
     setSelectedAdmin(admin);
     setFormData({
       name: admin.name,
@@ -135,6 +168,11 @@ export const AdminManagementView: React.FC = () => {
 
     if (formData.password.length < 6) {
       setFormError('Password must be at least 6 characters.');
+      return;
+    }
+
+    if (!isSuperAdmin && formData.role === 'superadmin') {
+      setFormError('Only Super Administrators can create Super Administrator accounts.');
       return;
     }
 
@@ -164,16 +202,31 @@ export const AdminManagementView: React.FC = () => {
     setFormError(null);
     setFormSuccess(null);
 
+    if (!canManageTarget(selectedAdmin)) {
+      setFormError('Only Super Administrators can modify Super Administrator accounts.');
+      return;
+    }
+
+    if (!isSuperAdmin && formData.role === 'superadmin') {
+      setFormError('Only Super Administrators can assign the Super Administrator role.');
+      return;
+    }
+
+    if (formData.password.trim() && formData.password.trim().length < 6) {
+      setFormError('New password must be at least 6 characters.');
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const payload: any = {
-        name: formData.name,
-        email: formData.email,
+        name: formData.name.trim(),
+        email: formData.email.trim(),
         role: formData.role,
         status: formData.status
       };
       if (formData.password.trim()) {
-        payload.password = formData.password;
+        payload.password = formData.password.trim();
       }
 
       const res = await api.put(`/users/${selectedAdmin.id}`, payload);
@@ -198,6 +251,18 @@ export const AdminManagementView: React.FC = () => {
   };
 
   const handleToggleStatus = async (admin: AdminUser) => {
+    setActionError(null);
+    if (!canManageTarget(admin)) {
+      setActionError('Only Super Administrators can change Super Administrator account status.');
+      return;
+    }
+    if (currentUser?.id && admin.id === currentUser.id) {
+      setActionError('You cannot deactivate your own active account.');
+      return;
+    }
+    if (admin.status === 'Active' && !window.confirm(`Deactivate ${admin.name} (${admin.email})?`)) {
+      return;
+    }
     try {
       const res = await api.patch(`/users/${admin.id}/status`, {});
       if (res.success && res.data) {
@@ -205,29 +270,36 @@ export const AdminManagementView: React.FC = () => {
         if (profileUser && profileUser.id === admin.id) {
           setProfileUser(res.data);
         }
+      } else {
+        setActionError(res.error || 'Failed to update account status.');
       }
     } catch (err: any) {
-      console.error('Failed to toggle status:', err.message);
+      setActionError(err.message || 'Failed to update account status.');
     }
   };
 
-  // Assign an existing case to the selected writer
+  // Assign an existing case to the selected writer or reviewer
   const handleAssignCaseToWriter = async () => {
     if (!profileUser || !selectedCaseToAssign) return;
+    setActionError(null);
     try {
-      const res = await api.patch(`/cases/${selectedCaseToAssign}`, {
-        assignedWriter: profileUser.name
-      });
+      const payload = profileUser.role === 'reviewer'
+        ? { assignedReviewer: profileUser.name }
+        : { assignedWriter: profileUser.name };
+      const res = await api.patch(`/cases/${selectedCaseToAssign}`, payload);
       if (res.success) {
-        setAllCases(prev => prev.map(c => c.id === selectedCaseToAssign ? { ...c, assignedWriter: profileUser.name } : c));
+        setAllCases(prev => prev.map(c => c.id === selectedCaseToAssign ? { ...c, ...payload } : c));
+        window.dispatchEvent(new CustomEvent('case_updated', {
+          detail: { caseId: selectedCaseToAssign, ...payload }
+        }));
         setAssignSuccessMsg(`Case successfully assigned to ${profileUser.name}!`);
         setSelectedCaseToAssign('');
         setTimeout(() => setAssignSuccessMsg(''), 3000);
       } else {
-        alert(res.error || 'Failed to assign case');
+        setActionError(res.error || 'Failed to assign case.');
       }
     } catch (err: any) {
-      alert('Error assigning case: ' + err.message);
+      setActionError(err.message || 'Error assigning case.');
     }
   };
 
@@ -298,6 +370,21 @@ export const AdminManagementView: React.FC = () => {
           <span>Create New Staff / Writer</span>
         </button>
       </div>
+
+      {/* Error Banners */}
+      {(fetchError || actionError) && (
+        <div className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{fetchError || actionError}</span>
+          </div>
+          {fetchError && (
+            <button onClick={fetchAdmins} className="px-2.5 py-1 rounded bg-rose-100 hover:bg-rose-200 text-rose-800 font-semibold cursor-pointer">
+              Retry
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Summary Stat Cards */}
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
@@ -459,34 +546,40 @@ export const AdminManagementView: React.FC = () => {
                       <span>View Profile</span>
                     </button>
 
-                    <button
-                      onClick={() => handleOpenEditModal(admin)}
-                      className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <Edit3 className="w-3.5 h-3.5 text-slate-500" />
-                      <span>Edit</span>
-                    </button>
+                    {canManageTarget(admin) && (
+                      <>
+                        <button
+                          onClick={() => handleOpenEditModal(admin)}
+                          className="px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-100 text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer"
+                        >
+                          <Edit3 className="w-3.5 h-3.5 text-slate-500" />
+                          <span>Edit</span>
+                        </button>
 
-                    <button
-                      onClick={() => handleToggleStatus(admin)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
-                        admin.status === 'Active'
-                          ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
-                          : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
-                      }`}
-                    >
-                      {admin.status === 'Active' ? (
-                        <>
-                          <UserX className="w-3.5 h-3.5" />
-                          <span>Deactivate</span>
-                        </>
-                      ) : (
-                        <>
-                          <UserCheck className="w-3.5 h-3.5" />
-                          <span>Activate</span>
-                        </>
-                      )}
-                    </button>
+                        {!(currentUser?.id && admin.id === currentUser.id) && (
+                          <button
+                            onClick={() => handleToggleStatus(admin)}
+                            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors flex items-center gap-1.5 cursor-pointer ${
+                              admin.status === 'Active'
+                                ? 'bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200'
+                                : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200'
+                            }`}
+                          >
+                            {admin.status === 'Active' ? (
+                              <>
+                                <UserX className="w-3.5 h-3.5" />
+                                <span>Deactivate</span>
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck className="w-3.5 h-3.5" />
+                                <span>Activate</span>
+                              </>
+                            )}
+                          </button>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -657,17 +750,19 @@ export const AdminManagementView: React.FC = () => {
 
             {/* Modal Footer */}
             <div className="pt-4 border-t border-slate-100 flex items-center justify-between gap-2">
-              <button
-                onClick={() => {
-                  const toEdit = profileUser;
-                  setProfileUser(null);
-                  handleOpenEditModal(toEdit);
-                }}
-                className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-lg cursor-pointer flex items-center gap-1.5"
-              >
-                <Edit3 className="w-3.5 h-3.5 text-blue-600" />
-                <span>Edit Account</span>
-              </button>
+              {canManageTarget(profileUser) ? (
+                <button
+                  onClick={() => {
+                    const toEdit = profileUser;
+                    setProfileUser(null);
+                    handleOpenEditModal(toEdit);
+                  }}
+                  className="px-4 py-2 border border-slate-200 hover:bg-slate-50 text-slate-700 font-bold text-xs rounded-lg cursor-pointer flex items-center gap-1.5"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-blue-600" />
+                  <span>Edit Account</span>
+                </button>
+              ) : <div />}
 
               <button
                 onClick={() => setProfileUser(null)}
@@ -770,7 +865,7 @@ export const AdminManagementView: React.FC = () => {
                   <option value="admin">Administrator / Case Manager (admin)</option>
                   <option value="writer">Petition Drafter / Writer (writer)</option>
                   <option value="reviewer">Senior Legal Reviewer (reviewer)</option>
-                  <option value="superadmin">Super Administrator (superadmin)</option>
+                  {isSuperAdmin && <option value="superadmin">Super Administrator (superadmin)</option>}
                 </select>
                 <p className="text-[11px] text-slate-500 mt-1">
                   Admins and writers will appear in task assignments and case drafting workflows.
@@ -876,7 +971,7 @@ export const AdminManagementView: React.FC = () => {
                   <option value="admin">Administrator / Case Manager (admin)</option>
                   <option value="writer">Petition Drafter / Writer (writer)</option>
                   <option value="reviewer">Senior Legal Reviewer (reviewer)</option>
-                  <option value="superadmin">Super Administrator (superadmin)</option>
+                  {isSuperAdmin && <option value="superadmin">Super Administrator (superadmin)</option>}
                 </select>
               </div>
 

@@ -177,86 +177,40 @@ export default function App() {
       else stage = 1;
     }
 
+    // Extract workflowTasks and plain-text staffNotes safely from JSON notes if present
     let workflowTasks: any[] | null = null;
+    let staffNotes = '';
     if (c.workflowTasks && Array.isArray(c.workflowTasks)) {
       workflowTasks = c.workflowTasks;
-    } else if (c.notes) {
+    }
+    if (typeof c.notes === 'string' && c.notes.trim()) {
       try {
         const parsedNotes = JSON.parse(c.notes);
-        if (parsedNotes?.workflowTasks && Array.isArray(parsedNotes.workflowTasks)) {
-          workflowTasks = parsedNotes.workflowTasks;
-        }
-      } catch {}
-    }
-
-    if (workflowTasks && Array.isArray(workflowTasks) && workflowTasks.length > 0) {
-      try {
-        const serialized = JSON.stringify(workflowTasks);
-        if (c.id) localStorage.setItem(`workflow_stage_tasks_${c.id}`, serialized);
-        if (c.caseNumber) localStorage.setItem(`workflow_stage_tasks_${c.caseNumber}`, serialized);
-      } catch {}
-    } else {
-      try {
-        const localSaved = (c.id && localStorage.getItem(`workflow_stage_tasks_${c.id}`)) ||
-                           (c.caseNumber && localStorage.getItem(`workflow_stage_tasks_${c.caseNumber}`));
-        if (localSaved) {
-          const parsed = JSON.parse(localSaved);
-          if (Array.isArray(parsed) && parsed.length > 0) {
-            workflowTasks = parsed;
+        if (parsedNotes && typeof parsedNotes === 'object') {
+          if (!workflowTasks && Array.isArray(parsedNotes.workflowTasks)) {
+            workflowTasks = parsedNotes.workflowTasks;
           }
+          if (typeof parsedNotes.staffNotes === 'string') {
+            staffNotes = parsedNotes.staffNotes;
+          } else if (typeof parsedNotes.rawNotes === 'string') {
+            staffNotes = parsedNotes.rawNotes;
+          }
+        } else {
+          staffNotes = c.notes;
         }
-      } catch {}
-    }
-
-    // 1. Resolve assignedWriter:
-    // If backend returns a writer, use it and update cache.
-    // If empty/null, check cached writer or client assigned writer.
-    let assignedWriter = c.assignedWriter;
-    if (!assignedWriter || assignedWriter === '—') {
-      const cached = (c.id && localStorage.getItem(`case_writer_${c.id}`)) ||
-                     (c.caseNumber && localStorage.getItem(`case_writer_${c.caseNumber}`)) ||
-                     c.client?.assignedWriter ||
-                     '';
-      if (cached && cached !== '—' && cached !== 'Unassigned') {
-        assignedWriter = cached;
+      } catch {
+        staffNotes = c.notes;
       }
-    } else {
-      try {
-        if (c.id) localStorage.setItem(`case_writer_${c.id}`, assignedWriter);
-        if (c.caseNumber) localStorage.setItem(`case_writer_${c.caseNumber}`, assignedWriter);
-      } catch {}
     }
 
-    // 2. Resolve targetFilingDate (due date)
-    let targetFilingDate = c.targetFilingDate;
-    const cachedDueDate = (c.id && localStorage.getItem(`case_due_date_${c.id}`)) ||
-                          (c.caseNumber && localStorage.getItem(`case_due_date_${c.caseNumber}`));
-    if (!targetFilingDate && cachedDueDate) {
-      targetFilingDate = cachedDueDate;
-    } else if (targetFilingDate) {
-      try {
-        if (c.id) localStorage.setItem(`case_due_date_${c.id}`, targetFilingDate);
-        if (c.caseNumber) localStorage.setItem(`case_due_date_${c.caseNumber}`, targetFilingDate);
-      } catch {}
-    }
+    // Use authoritative backend values (no stale localStorage overrides for business fields)
+    const assignedWriter = c.assignedWriter && c.assignedWriter !== '—' ? c.assignedWriter : '';
+    const assignedReviewer = c.assignedReviewer && c.assignedReviewer !== '—' ? c.assignedReviewer : '';
+    const targetFilingDate = c.targetFilingDate || '';
 
-    // 3. Resolve status:
-    // Consistent statuses: In Progress, Completed, Delivered, Archived (A4: Resolve existing "Draft" records)
     let status = c.status;
     if (status === 'Draft') {
       status = 'In Progress';
-    }
-    const cachedStatus = (c.id && localStorage.getItem(`case_status_${c.id}`)) ||
-                         (c.caseNumber && localStorage.getItem(`case_status_${c.caseNumber}`));
-    if (cachedStatus === 'Draft') {
-      status = 'In Progress';
-    } else if (!status && cachedStatus) {
-      status = cachedStatus;
-    } else if (status) {
-      try {
-        if (c.id) localStorage.setItem(`case_status_${c.id}`, status);
-        if (c.caseNumber) localStorage.setItem(`case_status_${c.caseNumber}`, status);
-      } catch {}
     }
     if (!status) {
       status = stage === 6 ? 'Completed' : stage === 7 ? 'Delivered' : 'In Progress';
@@ -265,21 +219,22 @@ export default function App() {
     return {
       ...c,
       currentStage: stage,
-      assignedWriter: assignedWriter || '',
-      targetFilingDate: targetFilingDate || '',
-      status: status,
-      workflowTasks: workflowTasks || (c as any).workflowTasks || null,
-      clientName: c.client?.name || 'Unknown',
-      clientEmail: c.client?.email || '',
-      dhanasar: c.dhanasarProngs || {
-        prong1: { title: 'Substantial Merit & National Importance', endeavorSummary: '', usImpactAreas: [], nationalImportanceScore: 0 },
-        prong2: { title: 'Well Positioned to Advance the Endeavor', educationTrack: '', keyAchievements: [], citationPercentile: '', fundingSecured: '' },
-        prong3: { title: 'On Balance Beneficial to Waive Job Offer & PERM', urgencyArguments: [], uniqueExpertise: '' }
-      },
+      assignedWriter,
+      assignedReviewer,
+      targetFilingDate,
+      status,
+      priority: c.priority || 'Medium',
+      title: c.title || '',
+      workflowTasks: workflowTasks || null,
+      staffNotes,
+      clientName: c.client?.name || c.clientName || 'Unknown',
+      clientEmail: c.client?.email || c.clientEmail || '',
+      clientPhone: c.client?.phone || c.clientPhone || '',
+      dhanasar: c.dhanasarProngs || undefined,
       recommenders: c.recommenders || [],
       documentsCount: c.documents?.length || 0,
       notes: c.notes || '',
-      lastUpdated: c.lastUpdated ? c.lastUpdated.substring(0, 16).replace('T', ' ') : ''
+      lastUpdated: c.lastUpdated ? String(c.lastUpdated).substring(0, 16).replace('T', ' ') : ''
     };
   };
 
@@ -348,60 +303,6 @@ export default function App() {
     };
     fetchCurrentUser();
   }, []);
-
-  // Auto-sync: ensure any registered client missing an active case folder gets one created (e.g. demooooooo)
-  const ensureCasesForClients = async (currentCases: CaseItem[]) => {
-    try {
-      const clientsRes = await api.get('/clients');
-      if (!clientsRes.success || !Array.isArray(clientsRes.data)) return;
-      
-      const allCasesRes = await api.get('/cases');
-      const allCases: any[] = allCasesRes.success && Array.isArray(allCasesRes.data) ? allCasesRes.data : currentCases;
-
-      const existingClientIds = new Set(
-        allCases.map(c => c.clientId || c.client?.id).filter(Boolean)
-      );
-
-      const clientsWithoutCases = clientsRes.data.filter(
-        (cl: any) => !existingClientIds.has(cl.id) && !existingClientIds.has(cl.clientId)
-      );
-
-      if (clientsWithoutCases.length > 0) {
-        let createdAny = false;
-        for (const cl of clientsWithoutCases) {
-          try {
-            const targetId = cl.id || cl.clientId;
-            if (!targetId) continue;
-            const newCaseRes = await api.post('/cases', {
-              clientId: targetId,
-              petitionCategory: 'EB-2 NIW',
-              fieldCategory: cl.currentField || 'Proposed Endeavor',
-              assignedWriter: 'Petition Drafter 1',
-              assignedReviewer: 'Senior Reviewer',
-              riskLevel: 'medium',
-              targetFilingDate: '2026-12-31',
-              uscisServiceCenter: 'Nebraska (NSC)',
-              premiumProcessing: false
-            });
-            if (newCaseRes.success) {
-              createdAny = true;
-            }
-          } catch (e) {
-            console.error('Auto case init error for client', cl.name, e);
-          }
-        }
-
-        if (createdAny) {
-          const freshCases = await api.get('/cases');
-          if (freshCases.success && Array.isArray(freshCases.data)) {
-            setCases(freshCases.data.map(mapCaseData));
-          }
-        }
-      }
-    } catch (e) {
-      console.error('Error ensuring cases for clients:', e);
-    }
-  };
 
   // Clear legacy stale document status overrides from localStorage so database is authoritative
   useEffect(() => {
@@ -496,50 +397,46 @@ export default function App() {
         }
 
         switch (activeTab) {
-          case 'dashboard':
-            // Dashboard needs stats, cases, tasks and documents
-            const [statsRes, dashboardCases, dashDocs] = await Promise.all([
-              api.get('/dashboard/stats'),
+          case 'dashboard': {
+            const [dashboardCases, dashDocs, dashboardTasks] = await Promise.all([
               api.get('/cases'),
-              api.get('/documents')
+              api.get('/documents'),
+              api.get('/tasks')
             ]);
-            if (dashboardCases.success) {
-              const mapped = dashboardCases.data.map(mapCaseData);
-              setCases(mapped);
-              ensureCasesForClients(mapped);
+            if (dashboardCases.success && Array.isArray(dashboardCases.data)) {
+              setCases(dashboardCases.data.map(mapCaseData));
             }
-            if (dashDocs.success) {
+            if (dashDocs.success && Array.isArray(dashDocs.data)) {
               setDocuments(dashDocs.data);
             }
-            const dashboardTasks = await api.get('/tasks');
-            if (dashboardTasks.success) {
+            if (dashboardTasks.success && Array.isArray(dashboardTasks.data)) {
               setTasks(dashboardTasks.data);
             }
             break;
+          }
 
           case 'cases':
-          case 'reviews':
+          case 'reviews': {
             const [casesRes, casesDocs] = await Promise.all([
               api.get('/cases'),
               api.get('/documents')
             ]);
-            if (casesRes.success) {
-              const mapped = casesRes.data.map(mapCaseData);
-              setCases(mapped);
-              ensureCasesForClients(mapped);
+            if (casesRes.success && Array.isArray(casesRes.data)) {
+              setCases(casesRes.data.map(mapCaseData));
             }
-            if (casesDocs.success) {
+            if (casesDocs.success && Array.isArray(casesDocs.data)) {
               setDocuments(casesDocs.data);
             }
             break;
+          }
 
-          case 'clients':
+          case 'clients': {
             const clientsRes = await api.get('/clients');
-            if (clientsRes.success) {
+            if (clientsRes.success && Array.isArray(clientsRes.data)) {
               setClients(clientsRes.data);
-              ensureCasesForClients(cases);
             }
             break;
+          }
 
           case 'tasks':
             const tasksRes = await api.get('/tasks');
@@ -682,7 +579,7 @@ export default function App() {
     superadmin: ['dashboard', 'clients', 'adminManagement', 'cases', 'tasks', 'documents', 'reviews', 'communication', 'payments', 'templates', 'reports', 'settings'],
     admin: ['dashboard', 'cases', 'clients', 'adminManagement', 'tasks', 'documents', 'reviews', 'communication', 'appointments', 'payments', 'templates', 'reports', 'settings'],
     writer: ['dashboard', 'cases', 'tasks', 'documents', 'communication', 'templates'],
-    reviewer: ['dashboard', 'cases', 'tasks', 'documents', 'forms', 'reviews', 'communication', 'templates', 'reports'],
+    reviewer: ['dashboard', 'cases', 'tasks', 'documents', 'reviews', 'communication', 'templates', 'reports'],
     client: ['clientPortal', 'tasks', 'documents', 'forms', 'payments', 'communication', 'appointments', 'postFiling', 'settings'],
   };
 
@@ -712,12 +609,12 @@ export default function App() {
         return;
       }
       const caseIdFromUrl = path.replace('/cases/', '');
-      if (userRole === 'writer') {
+      if (userRole === 'writer' && cases.length > 0) {
         const myName = (currentUser?.name || '').toLowerCase();
         const isAssigned = cases.some(c => {
-          if (c.id !== caseIdFromUrl) return false;
+          if (c.id !== caseIdFromUrl && c.caseNumber !== caseIdFromUrl) return false;
           const assigned = (c.assignedWriter || '').toLowerCase();
-          return !assigned || assigned.includes('drafter') || assigned.includes('writer') || (myName && assigned.includes(myName));
+          return !assigned || assigned === 'unassigned' || (myName && assigned.includes(myName));
         });
         if (!isAssigned) {
           navigate('/cases', { replace: true });
@@ -980,10 +877,8 @@ export default function App() {
         setClients(clientsRes.data);
       }
       const casesRes = await api.get('/cases');
-      if (casesRes.success) {
-        const mapped = casesRes.data.map(mapCaseData);
-        setCases(mapped);
-        ensureCasesForClients(mapped);
+      if (casesRes.success && Array.isArray(casesRes.data)) {
+        setCases(casesRes.data.map(mapCaseData));
       }
       const tasksRes = await api.get('/tasks');
       if (tasksRes.success) {
@@ -1120,9 +1015,6 @@ export default function App() {
       const res = await api.patch(`/cases/${caseId}`, { status: 'Archived' });
       if (res && res.success) {
         setCases(prev => prev.map(c => c.id === caseId ? { ...c, status: 'Archived' } : c));
-        try {
-          localStorage.setItem(`case_status_${caseId}`, 'Archived');
-        } catch {}
         window.dispatchEvent(new CustomEvent('case_updated', {
           detail: { caseId, status: 'Archived' }
         }));
@@ -1194,20 +1086,22 @@ export default function App() {
     return null;
   }, [cases, userRole, currentUser, currentUserEmail, documents?.length]);
 
-  // Filter cases accessible to current user role (Requirement 8)
+  // Filter cases accessible to current user role using authoritative backend fields
   const roleFilteredCases = cases.filter(c => {
     if (userRole === 'client') {
       return c.clientEmail === currentUserEmail || c.clientId === currentUser?.id;
     }
-    if (userRole === 'writer' || userRole === 'reviewer') {
-      const localWriter = (c.id ? localStorage.getItem(`case_writer_${c.id}`) : null) ||
-                          (c.caseNumber ? localStorage.getItem(`case_writer_${c.caseNumber}`) : null);
-      const assigned = (localWriter || c.assignedWriter || '').toLowerCase();
-      const currentName = (currentUser?.name || '').toLowerCase();
-      // Allow access if staff is directly assigned or unassigned cases in pipeline
-      return !assigned || assigned === 'unassigned' || assigned.includes(currentName) || (currentName && assigned.includes(currentName.split(' ')[0]));
+    if (userRole === 'writer') {
+      const assigned = (c.assignedWriter || '').toLowerCase().trim();
+      const currentName = (currentUser?.name || '').toLowerCase().trim();
+      return !assigned || assigned === 'unassigned' || (Boolean(currentName) && assigned.includes(currentName));
     }
-    // Administrators retain full oversight of all cases
+    if (userRole === 'reviewer') {
+      const assignedRev = (c.assignedReviewer || '').toLowerCase().trim();
+      const currentName = (currentUser?.name || '').toLowerCase().trim();
+      return !assignedRev || assignedRev === 'unassigned' || (Boolean(currentName) && assignedRev.includes(currentName)) || c.currentStage >= 4;
+    }
+    // Administrators & Super Administrators retain full oversight of all cases
     return true;
   });
 
@@ -1315,10 +1209,13 @@ export default function App() {
               <DashboardView
                 cases={roleFilteredCases}
                 tasks={tasks}
+                documents={documents}
                 onSelectCase={handleSelectCase}
                 openNewCaseModal={() => setIsNewCaseModalOpen(true)}
                 openAIAssistant={() => setIsAiModalOpen(true)}
                 userRole={userRole}
+                currentUser={currentUser}
+                searchQuery={searchQuery}
                 onNavigateTab={navigateToTab}
               />
             )
@@ -1360,6 +1257,7 @@ export default function App() {
                 onSelectCase={handleSelectCase}
                 openNewCaseModal={() => setIsNewCaseModalOpen(true)}
                 userRole={userRole}
+                globalSearchQuery={searchQuery}
                 onArchiveCase={handleArchiveCase}
                 onDeleteCase={handleDeleteCase}
               />
@@ -1372,11 +1270,12 @@ export default function App() {
               onClientUpdated={handleClientUpdated}
             />
           ) : activeTab === 'adminManagement' ? (
-            <AdminManagementView />
+            <AdminManagementView userRole={userRole} currentUser={currentUser} />
           ) : activeTab === 'tasks' ? (
             <TasksView
               tasks={tasks}
               userRole={userRole}
+              currentUser={currentUser}
               cases={roleFilteredCases}
               onAddTask={(newTask) => setTasks([newTask, ...tasks])}
             />
@@ -1390,9 +1289,13 @@ export default function App() {
           ) : activeTab === 'reviews' ? (
             <ReviewsView
               cases={roleFilteredCases}
+              documents={documents}
+              userRole={userRole}
+              currentUser={currentUser}
               onSelectCase={handleSelectCase}
               openAIAssistant={() => setIsAiModalOpen(true)}
               onUpdateStage={handleUpdateStage}
+              onUpdateCase={handleUpdateCase}
             />
           ) : activeTab === 'communication' ? (
             <CommunicationView 
@@ -1446,6 +1349,7 @@ export default function App() {
         onClose={() => setIsNewCaseModalOpen(false)}
         onAddCase={handleAddCase}
         onOpenResumeBuilding={handleOpenResumeBuilding}
+        existingClients={clients}
       />
 
       <ResumeBuildingModal
@@ -1526,8 +1430,8 @@ export default function App() {
 
                 const caseIdentifier = activeCase.caseNumber || activeCase.id;
                 if (caseIdentifier) {
-                  api.patch(`/cases/${caseIdentifier}`, {
-                    notes: JSON.stringify({ workflowTasks: updated, lastUpdated: new Date().toISOString() })
+                  api.patch(`/cases/${caseIdentifier}/workflow-tasks`, {
+                    workflowTasks: updated
                   }).catch(() => {});
                 }
               }
@@ -1573,8 +1477,8 @@ export default function App() {
 
                 const caseIdentifier = activeCase.caseNumber || activeCase.id;
                 if (caseIdentifier) {
-                  api.patch(`/cases/${caseIdentifier}`, {
-                    notes: JSON.stringify({ workflowTasks: updated, lastUpdated: new Date().toISOString() })
+                  api.patch(`/cases/${caseIdentifier}/workflow-tasks`, {
+                    workflowTasks: updated
                   }).catch(() => {});
                 }
               }
