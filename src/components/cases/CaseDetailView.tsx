@@ -553,12 +553,14 @@ interface CaseDetailViewProps {
   documents: CaseDocument[];
   messages: CaseMessage[];
   onBack: () => void;
-  onUpdateStage: (caseId: string, newStage: StageId) => void;
+  onUpdateStage: (caseId: string, newStage: StageId) => Promise<void> | void;
   openAIAssistant: () => void;
   openNewDocModal: () => void;
   openNewRecommenderModal: () => void;
   openResumeBuildingModal?: (caseItem: CaseItem) => void;
   userRole: UserRole;
+  currentUser?: { id: string; name: string; email: string; role: UserRole } | null;
+  onOpenReviews?: () => void;
   onUpdateDocStatus?: (docId: string, newStatus: any) => Promise<boolean> | void;
   onUpdateCase?: (caseId: string, updates: Partial<CaseItem>) => void;
 }
@@ -574,6 +576,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   openNewRecommenderModal,
   openResumeBuildingModal,
   userRole,
+  currentUser = null,
+  onOpenReviews,
   onUpdateDocStatus,
   onUpdateCase,
 }) => {
@@ -1084,16 +1088,6 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
       }
     } catch {}
 
-    // Fallback: if list is still empty, populate with standard expert candidates
-    if (recMap.size === 0) {
-      const defaults: Recommender[] = [
-        { id: 'rec-default-0', caseId: caseData?.id || 'case-1', name: 'Dr. Katherine Bell', title: 'Principal Systems Architect', organization: 'MIT Lincoln Laboratory', relationship: 'Independent Expert', status: 'Identified', cvReceived: true, keyContributionsMentioned: ['High-throughput systems evaluation'] },
-        { id: 'rec-default-1', caseId: caseData?.id || 'case-1', name: 'Prof. Julian Vance', title: 'Director of AI Research', organization: 'Stanford Artificial Intelligence Lab', relationship: 'Independent Expert', status: 'Identified', cvReceived: true, keyContributionsMentioned: ['Validates national importance'] },
-        { id: 'rec-default-2', caseId: caseData?.id || 'case-1', name: 'Dr. Marcus Vance', title: 'Senior Research Fellow', organization: 'National Renewable Energy Lab', relationship: 'Independent Expert', status: 'Identified', cvReceived: true, keyContributionsMentioned: ['Attests to pioneering research'] }
-      ];
-      defaults.forEach(d => recMap.set(d.name.toLowerCase(), d));
-    }
-
     return Array.from(recMap.values());
   }, [caseData?.recommenders, localFreshRecs, stageGroups, caseData?.id, caseData?.caseNumber]);
 
@@ -1200,28 +1194,22 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
       if (d?.id && !isDeleted(d)) map.set(d.id, d); 
     });
 
-    // 2. Documents passed via props or fresh API fetch
+    // 2. Documents passed via props or fresh API fetch — strictly match this case only
     const candidateDocs = [...(documents || []), ...localFreshDocs];
     candidateDocs.forEach((d: CaseDocument) => {
       if (!d?.id || isDeleted(d)) return;
-      const matchesCase = 
-        !caseData?.id || 
-        d.caseId === caseData.id || 
-        (caseData.caseNumber && d.caseId === caseData.caseNumber) ||
-        (caseData.clientId && (d as any).clientId === caseData.clientId) ||
-        (d.uploadedBy && caseData.clientName && d.uploadedBy.toLowerCase() === caseData.clientName.toLowerCase()) ||
-        (d.uploadedBy && (caseData as any).petitionerName && d.uploadedBy.toLowerCase() === (caseData as any).petitionerName.toLowerCase()) ||
-        (candidateDocs.length <= 5); // Fallback for single-case test environments
+      const matchesCase =
+        (Boolean(caseData?.id) && d.caseId === caseData.id) ||
+        (Boolean(caseData?.caseNumber) && d.caseId === caseData.caseNumber);
 
       if (matchesCase) {
         map.set(d.id, d);
       }
     });
 
-    // 3. LocalStorage cache items
+    // 3. Case-specific LocalStorage cache items only (never cross-case master cache)
     try {
       const storageKeys = [
-        'local_case_documents_master',
         caseData?.id ? `local_case_documents_${caseData.id}` : null,
         caseData?.caseNumber ? `local_case_documents_${caseData.caseNumber}` : null,
       ].filter(Boolean) as string[];
@@ -1232,7 +1220,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed)) {
             parsed.forEach((d: CaseDocument) => {
-              if (d?.id) map.set(d.id, d);
+              if (d?.id && !isDeleted(d)) map.set(d.id, d);
             });
           }
         }
@@ -1558,44 +1546,21 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
   const [prong3Draft, setProng3Draft] = useState(() => caseData?.dhanasar?.prong3?.uniqueExpertise || '');
   const [isAiGenerating, setIsAiGenerating] = useState(false);
 
+  const isMutatingWorkflowRef = React.useRef<boolean>(false);
+
   React.useEffect(() => {
     if (caseData?.id) {
       setStageGroups(getInitialStageGroups(caseData, activeCaseDocs.length));
       setExpandedStage(Number(caseData.currentStage) || 1);
 
-      const reloadTasks = () => {
-        try {
-          if (!caseData) return;
-
-          if ((caseData as any)?.workflowTasks && Array.isArray((caseData as any).workflowTasks) && (caseData as any).workflowTasks.length > 0) {
-            setStageGroups((caseData as any).workflowTasks);
-            return;
-          }
-
-          const candidateKeys = [
-            caseData.id ? `workflow_stage_tasks_${caseData.id}` : null,
-            caseData.caseNumber ? `workflow_stage_tasks_${caseData.caseNumber}` : null
-          ].filter(Boolean) as string[];
-
-          for (const k of candidateKeys) {
-            const saved = localStorage.getItem(k);
-            if (saved) {
-              const parsed = JSON.parse(saved);
-              if (Array.isArray(parsed) && parsed.length > 0) {
-                setStageGroups(parsed);
-                break;
-              }
-            }
-          }
-        } catch {}
-      };
-
-      // Periodic background backend polling to sync across different browsers & incognito sessions
+      // Periodic background backend polling (10s) — never overwrites in-flight local edits
       const pollBackend = async () => {
+        if (isMutatingWorkflowRef.current) return;
         try {
           const identifier = caseData.caseNumber || caseData.id;
           if (!identifier) return;
           const res = await api.get(`/cases/${identifier}`);
+          if (isMutatingWorkflowRef.current) return;
           if (res.success && res.data) {
             const workflowTasks = res.data.workflowTasks || (res.data.notes ? (() => {
               try { return JSON.parse(res.data.notes).workflowTasks; } catch { return null; }
@@ -1613,45 +1578,31 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
 
       const handleWorkflowEvent = (e: any) => {
         if (e.detail?.caseId === caseData.id || (e.detail?.caseNumber && e.detail.caseNumber === caseData.caseNumber)) {
-          reloadTasks();
-        }
-      };
-
-      const handleStorageEvent = (e: StorageEvent) => {
-        if (
-          e.key === `workflow_stage_tasks_${caseData.id}` ||
-          (caseData.caseNumber && e.key === `workflow_stage_tasks_${caseData.caseNumber}`)
-        ) {
-          reloadTasks();
+          pollBackend();
         }
       };
 
       window.addEventListener('workflow_task_updated', handleWorkflowEvent);
-      window.addEventListener('storage', handleStorageEvent);
 
       let bc: BroadcastChannel | null = null;
       try {
         bc = new BroadcastChannel('jurisflow_workflow_sync');
         bc.onmessage = (msg) => {
           if (msg.data?.caseId === caseData.id || (msg.data?.caseNumber && msg.data.caseNumber === caseData.caseNumber)) {
-            reloadTasks();
+            pollBackend();
           }
         };
       } catch {}
 
-      // Fast local sync tick (every 1s) and backend poll (every 2.5s)
-      const localInterval = setInterval(reloadTasks, 1000);
-      const pollInterval = setInterval(pollBackend, 2500);
+      const pollInterval = setInterval(pollBackend, 10000);
 
       return () => {
         window.removeEventListener('workflow_task_updated', handleWorkflowEvent);
-        window.removeEventListener('storage', handleStorageEvent);
         if (bc) bc.close();
-        clearInterval(localInterval);
         clearInterval(pollInterval);
       };
     }
-  }, [caseData?.id, caseData?.caseNumber, caseData?.currentStage, activeCaseDocs.length]);
+  }, [caseData?.id, caseData?.caseNumber]);
 
   if (!caseData) {
     return (
@@ -1722,11 +1673,34 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
     let previousGroups: StageGroup[] = [];
     let updatedGroups: StageGroup[] = [];
 
+    const caseIdentifier = caseData.caseNumber || caseData.id;
+
+    // Enforce backend Stage 4 Review Gate before allowing st4-3 (Internal Review & Approval) completion
+    if (taskId === 'st4-3' && newStatus === 'Approved/Completed' && caseIdentifier) {
+      try {
+        const gateRes = await api.get(`/reviews/gate/${caseIdentifier}`);
+        const gatePassed = Boolean(gateRes?.success && (gateRes.data?.allowed || gateRes.data?.approved || gateRes.data?.passed || gateRes.data?.latestStatus === 'Approved'));
+        if (!gatePassed) {
+          triggerSaveError(
+            gateRes?.data?.reason ||
+            'Stage 4 Internal Review & Approval must be formally approved in the Reviews Workbench before completing this task or advancing to Stage 5.'
+          );
+          return;
+        }
+      } catch (gateErr: any) {
+        triggerSaveError(
+          gateErr?.message || 'Unable to verify Stage 4 review approval gate. Please complete approval in the Reviews Workbench.'
+        );
+        return;
+      }
+    }
+
+    isMutatingWorkflowRef.current = true;
     setStageGroups(prevGroups => {
       previousGroups = prevGroups;
       updatedGroups = prevGroups.map(group => {
         if (group.id !== stageId) return group;
-        const approverName = currentWriter || (userRole === 'superadmin' ? 'Administrator' : 'Babel Staff');
+        const approverName = currentUser?.name || currentWriter || 'Staff';
         const approverDate = new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
         const updatedTasks = group.tasks.map(t => {
           if (t.id === taskId) {
@@ -1743,25 +1717,28 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
     });
 
     // 1. Direct database persistence via authorized API
-    const caseIdentifier = caseData.caseNumber || caseData.id;
     if (caseIdentifier) {
       try {
         const res = await api.patch(`/cases/${caseIdentifier}/workflow-tasks`, {
           workflowTasks: updatedGroups
         });
         if (!res || !res.success) {
-          // Revert state on failure and visibly alert
           setStageGroups(previousGroups);
-          alert(res?.error || 'Failed to persist task status to the server. Please try again.');
+          isMutatingWorkflowRef.current = false;
+          triggerSaveError(res?.error || 'Failed to persist task status to the server. Please try again.');
           return;
         }
+        if (onUpdateCase) {
+          onUpdateCase(caseData.id, { workflowTasks: updatedGroups } as any);
+        }
       } catch (err: any) {
-        // Revert state on network error and visibly alert
         setStageGroups(previousGroups);
-        alert(err?.message || 'Network error updating workflow task. Please check your connection.');
+        isMutatingWorkflowRef.current = false;
+        triggerSaveError(err?.message || 'Network error updating workflow task. Please check your connection.');
         return;
       }
     }
+    isMutatingWorkflowRef.current = false;
 
     // 2. Persist to localStorage across all candidate keys
     try {
@@ -1805,13 +1782,17 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
       }
     } catch (e) {}
 
-    // Check for automatic stage advancement
+    // Check for automatic stage advancement (only when not blocked by Stage 4 Review Gate)
     const currentGroup = updatedGroups.find(g => g.id === caseData.currentStage);
     if (currentGroup) {
       const isAllDone = currentGroup.tasks.every(t => t.status === 'Approved/Completed' || t.status === 'Not Applicable');
       if (isAllDone && caseData.currentStage < 6) {
         const nextStage = (caseData.currentStage + 1) as StageId;
-        onUpdateStage(caseData.id, nextStage);
+        try {
+          await onUpdateStage(caseData.id, nextStage);
+        } catch (stageErr: any) {
+          triggerSaveError(stageErr?.message || `Unable to advance to Stage ${nextStage}.`);
+        }
       }
     }
   };
@@ -1883,9 +1864,10 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
     setNewMessageText('');
 
     try {
+      const resolvedSenderName = currentUser?.name || (userRole === 'client' ? (caseData.clientName || 'Client') : (currentUser?.email || 'Team Member'));
       const res = await api.post('/messages', {
         caseId: caseData.id,
-        senderName: userRole === 'client' ? caseData.clientName : userRole === 'reviewer' ? 'David Miller, Esq.' : 'Sarah Jenkins',
+        senderName: resolvedSenderName,
         senderRole: userRole,
         content: contentToSend
       });
@@ -1894,7 +1876,7 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
         setMessages(prev => [...prev, res.data]);
       }
     } catch (err: any) {
-      console.error('Failed to send message:', err.message);
+      triggerSaveError(err?.message || 'Failed to send message.');
     }
   };
 
@@ -2126,23 +2108,46 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       <span className="text-blue-900 font-semibold text-xs">Recommender Letters Tracking ({stage.tasks.filter(t => t.id.startsWith('st2-rec')).length} active letters)</span>
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const nextNum = stage.tasks.filter(t => t.id.startsWith('st2-rec')).length + 1;
                           const newTaskId = `st2-rec${nextNum}-${Date.now()}`;
                           const newTask: StageTaskItem = {
                             id: newTaskId,
                             name: `Recommender ${nextNum}: Letter Drafting`,
                             assignedTo: 'Babel Global Team',
-                            assignedStaffName: currentWriter || 'Sarah Jenkins',
+                            assignedStaffName: currentWriter || 'Unassigned',
                             status: 'Not Started',
                             deadline: currentDueDate || undefined,
                             workingDocName: `Expert Recommendation Letter ${nextNum}.gdoc`
                           };
-                          setStageGroups(prev => prev.map(g => {
-                            if (g.id !== 2) return g;
-                            return { ...g, tasks: [...g.tasks, newTask] };
-                          }));
-                          triggerSaveNotification(`Added Recommender ${nextNum} letter drafting task`);
+                          let prevGroups: StageGroup[] = [];
+                          let nextGroups: StageGroup[] = [];
+                          isMutatingWorkflowRef.current = true;
+                          setStageGroups(prev => {
+                            prevGroups = prev;
+                            nextGroups = prev.map(g => g.id === 2 ? { ...g, tasks: [...g.tasks, newTask] } : g);
+                            return nextGroups;
+                          });
+                          try {
+                            const caseIdentifier = caseData.caseNumber || caseData.id;
+                            const res = await api.patch(`/cases/${caseIdentifier}/workflow-tasks`, {
+                              workflowTasks: nextGroups
+                            });
+                            if (!res || !res.success) {
+                              setStageGroups(prevGroups);
+                              triggerSaveError(res?.error || 'Failed to save new recommender task.');
+                              return;
+                            }
+                            if (onUpdateCase) {
+                              onUpdateCase(caseData.id, { workflowTasks: nextGroups } as any);
+                            }
+                            triggerSaveNotification(`Added Recommender ${nextNum} letter drafting task`);
+                          } catch (err: any) {
+                            setStageGroups(prevGroups);
+                            triggerSaveError(err?.message || 'Failed to save new recommender task.');
+                          } finally {
+                            isMutatingWorkflowRef.current = false;
+                          }
                         }}
                         className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs shadow-xs cursor-pointer transition-colors"
                       >
@@ -2193,8 +2198,8 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                       const assignedPersonName = task.assignedTo === 'Client' 
                         ? (caseData.clientName || 'Client') 
                         : (isReviewTask 
-                            ? (task.assignedStaffName || caseData.assignedReviewer || 'Senior Legal Reviewer')
-                            : (task.assignedStaffName || currentWriter || 'Sarah Jenkins'));
+                            ? (task.assignedStaffName || caseData.assignedReviewer || 'Unassigned')
+                            : (task.assignedStaffName || currentWriter || 'Unassigned'));
 
                       const taskDeadline = task.deadline || (task.assignedTo === 'Babel Global Team' ? (currentDueDate ? `${formatDueDate(currentDueDate)} (Inherited)` : 'No deadline') : 'No deadline');
 
@@ -2679,7 +2684,12 @@ export const CaseDetailView: React.FC<CaseDetailViewProps> = ({
                   {(userRole === 'admin' || userRole === 'superadmin') && (
                     <button
                       type="button"
-                      onClick={() => handleSaveStaffNotes()}
+                      onClick={async () => {
+                        if (isEditingClientName) await handleSaveClientName(clientNameInput);
+                        if (isEditingClientEmail) await handleSaveClientEmail(clientEmailInput);
+                        if (isEditingClientPhone) await handleSaveClientPhone(clientPhoneInput);
+                        await handleSaveStaffNotes();
+                      }}
                       disabled={isSavingNotes}
                       className="px-3 py-1 bg-blue-600 hover:bg-blue-700 text-white font-bold text-xs rounded-lg transition-colors cursor-pointer shadow-2xs disabled:opacity-50"
                     >

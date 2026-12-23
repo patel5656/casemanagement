@@ -33,6 +33,7 @@ interface TasksViewProps {
   currentUser?: { id: string; name: string; email: string; role: UserRole } | null;
   cases?: CaseItem[];
   onAddTask?: (task: CaseTask) => void;
+  onTasksChange?: (nextTasks: CaseTask[]) => void;
 }
 
 export const TasksView: React.FC<TasksViewProps> = ({ 
@@ -40,10 +41,19 @@ export const TasksView: React.FC<TasksViewProps> = ({
   userRole, 
   currentUser = null,
   cases = [], 
-  onAddTask 
+  onAddTask,
+  onTasksChange
 }) => {
   const canDeleteTasks = userRole === 'superadmin' || userRole === 'admin';
   const [tasks, setTasks] = useState<CaseTask[]>(initialTasks);
+
+  const syncTasks = (updater: (prev: CaseTask[]) => CaseTask[]) => {
+    setTasks(prev => {
+      const next = updater(prev);
+      if (onTasksChange) onTasksChange(next);
+      return next;
+    });
+  };
   const [activeView, setActiveView] = useState<'list' | 'kanban'>('kanban');
   const [searchTerm, setSearchTerm] = useState('');
   const [priorityFilter, setPriorityFilter] = useState<'all' | 'urgent' | 'high' | 'medium' | 'low'>('all');
@@ -120,18 +130,18 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
     const newStatus = !task.completed;
     setErrorMessage(null);
-    setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: newStatus } : t));
+    syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: newStatus } : t));
 
     try {
       const res = await api.patch(`/tasks/${taskId}`, { completed: newStatus });
       if (res.success) {
         showToast(newStatus ? 'Task marked as completed! ✓' : 'Task reopened');
       } else {
-        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
+        syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
         setErrorMessage(res?.error || 'Failed to update task status.');
       }
     } catch (err: any) {
-      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
+      syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, completed: task.completed } : t));
       setErrorMessage(err?.message || 'Failed to update task status.');
     }
   };
@@ -144,7 +154,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
     const prevStage = task.stageId;
     const clampedStage = Math.max(1, Math.min(7, newStageId)) as StageId;
     setErrorMessage(null);
-    setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: clampedStage } : t));
+    syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: clampedStage } : t));
 
     try {
       const res = await api.patch(`/tasks/${taskId}`, { stageId: clampedStage });
@@ -152,11 +162,11 @@ export const TasksView: React.FC<TasksViewProps> = ({
         const stageName = WORKFLOW_STAGES.find(s => s.id === clampedStage)?.name || `Stage ${clampedStage}`;
         showToast(`Moved task to ${stageName}`);
       } else {
-        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
+        syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
         setErrorMessage(res?.error || 'Failed to move task stage.');
       }
     } catch (err: any) {
-      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
+      syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, stageId: prevStage } : t));
       setErrorMessage(err?.message || 'Failed to move task stage.');
     }
   };
@@ -167,17 +177,17 @@ export const TasksView: React.FC<TasksViewProps> = ({
     if (!task) return;
     const prevPriority = task.priority;
     setErrorMessage(null);
-    setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: newPriority } : t));
+    syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: newPriority } : t));
     try {
       const res = await api.patch(`/tasks/${taskId}`, { priority: newPriority });
       if (res.success) {
         showToast(`Priority updated to ${newPriority.toUpperCase()}`);
       } else {
-        setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
+        syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
         setErrorMessage(res?.error || 'Failed to update task priority.');
       }
     } catch (err: any) {
-      setTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
+      syncTasks(prev => prev.map(t => t.id === taskId ? { ...t, priority: prevPriority } : t));
       setErrorMessage(err?.message || 'Failed to update task priority.');
     }
   };
@@ -192,17 +202,17 @@ export const TasksView: React.FC<TasksViewProps> = ({
 
     const prevTasks = tasks;
     setErrorMessage(null);
-    setTasks(prev => prev.filter(t => t.id !== taskId));
+    syncTasks(prev => prev.filter(t => t.id !== taskId));
     try {
       const res = await api.delete(`/tasks/${taskId}`);
       if (res.success) {
         showToast('Task deleted successfully');
       } else {
-        setTasks(prevTasks);
+        syncTasks(() => prevTasks);
         setErrorMessage(res?.error || 'Failed to delete task.');
       }
     } catch (err: any) {
-      setTasks(prevTasks);
+      syncTasks(() => prevTasks);
       setErrorMessage(err?.message || 'Failed to delete task.');
     }
   };
@@ -226,7 +236,7 @@ export const TasksView: React.FC<TasksViewProps> = ({
       });
 
       if (res.success && res.data) {
-        setTasks(prev => prev.map(t => t.id === editingTask.id ? res.data : t));
+        syncTasks(prev => prev.map(t => t.id === editingTask.id ? res.data : t));
         showToast('Task details updated successfully');
         setEditingTask(null);
       } else {
@@ -240,75 +250,10 @@ export const TasksView: React.FC<TasksViewProps> = ({
   };
 
   const handleCreateTask = (newTask: CaseTask) => {
-    setTasks(prev => [newTask, ...prev]);
+    syncTasks(prev => [newTask, ...prev]);
     showToast(`Task "${newTask.title}" created successfully!`);
     if (onAddTask) {
       onAddTask(newTask);
-    }
-  };
-
-  // Seed sample tasks if table is empty
-  const handleSeedDefaultTasks = async () => {
-    setIsLoading(true);
-    try {
-      const activeCaseId = cases[0]?.id || 'default-case';
-      const defaults = [
-        {
-          caseId: activeCaseId,
-          title: 'Verify academic degrees and peer-reviewed publication records',
-          assignedRole: 'writer' as const,
-          assignedToName: 'Sarah Jenkins',
-          stageId: 1,
-          dueDate: new Date(Date.now() + 86400000 * 2).toISOString().split('T')[0],
-          priority: 'urgent' as const,
-        },
-        {
-          caseId: activeCaseId,
-          title: 'Draft 3-5 independent expert recommender solicitation letters',
-          assignedRole: 'writer' as const,
-          assignedToName: 'Sarah Jenkins',
-          stageId: 2,
-          dueDate: new Date(Date.now() + 86400000 * 5).toISOString().split('T')[0],
-          priority: 'high' as const,
-        },
-        {
-          caseId: activeCaseId,
-          title: 'Complete USCIS Form I-140 and ETA-9089 questionnaire mapping',
-          assignedRole: 'admin' as const,
-          assignedToName: 'Case Administrator',
-          stageId: 3,
-          dueDate: new Date(Date.now() + 86400000 * 7).toISOString().split('T')[0],
-          priority: 'medium' as const,
-        },
-        {
-          caseId: activeCaseId,
-          title: 'Draft Dhanasar 3-Prong Legal Memorandum for Senior Reviewer',
-          assignedRole: 'writer' as const,
-          assignedToName: 'Sarah Jenkins',
-          stageId: 4,
-          dueDate: new Date(Date.now() + 86400000 * 10).toISOString().split('T')[0],
-          priority: 'high' as const,
-        },
-        {
-          caseId: activeCaseId,
-          title: 'Assemble final exhibit binder and courier package for USCIS filing',
-          assignedRole: 'reviewer' as const,
-          assignedToName: 'David Miller, Esq.',
-          stageId: 5,
-          dueDate: new Date(Date.now() + 86400000 * 14).toISOString().split('T')[0],
-          priority: 'medium' as const,
-        }
-      ];
-
-      for (const t of defaults) {
-        await api.post('/tasks', t);
-      }
-      await fetchTasks();
-      showToast('Generated 5 dynamic workflow tasks!');
-    } catch (err: any) {
-      alert(`Error creating default tasks: ${err.message}`);
-    } finally {
-      setIsLoading(false);
     }
   };
 
@@ -647,14 +592,12 @@ export const TasksView: React.FC<TasksViewProps> = ({
                   >
                     Reset Filters
                   </button>
-                  {tasks.length === 0 && (
-                    <button
-                      onClick={handleSeedDefaultTasks}
-                      className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs cursor-pointer font-bold"
-                    >
-                      Generate Default Tasks
-                    </button>
-                  )}
+                  <button
+                    onClick={() => setIsNewTaskModalOpen(true)}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs cursor-pointer font-bold"
+                  >
+                    Create Task
+                  </button>
                 </div>
               </div>
             )}
@@ -773,13 +716,15 @@ export const TasksView: React.FC<TasksViewProps> = ({
                             >
                               <Edit3 className="w-3.5 h-3.5" />
                             </button>
-                            <button
-                              onClick={() => handleDeleteTask(t.id, t.title)}
-                              title="Delete Task"
-                              className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                            {canDeleteTasks && (
+                              <button
+                                onClick={() => handleDeleteTask(t.id, t.title)}
+                                title="Delete Task"
+                                className="p-1 text-slate-400 hover:text-rose-600 rounded hover:bg-slate-100 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            )}
                           </div>
                         </div>
                       </div>

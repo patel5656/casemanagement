@@ -6,10 +6,13 @@
 
 export const getBackendOrigin = (): string => {
   const envUrl = (import.meta.env.VITE_API_URL || '').trim().replace(/^["']|["']$/g, '').replace(/\/$/, '');
-  if (envUrl && !envUrl.includes('immigrtion-case-management-production')) {
+  if (envUrl) {
     return envUrl.replace(/\/api$/, '');
   }
-  return 'https://immigration-case-mangemnt-production.up.railway.app';
+  if (import.meta.env.DEV) {
+    return 'http://localhost:5005';
+  }
+  return '';
 };
 
 export const normalizeDocumentUrl = (rawUrl?: string | null): string => {
